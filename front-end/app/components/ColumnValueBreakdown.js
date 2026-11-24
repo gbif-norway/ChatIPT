@@ -1,6 +1,8 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import Overlay from 'react-bootstrap/Overlay'
+import Tooltip from 'react-bootstrap/Tooltip'
 import config from '../config.js'
 import { apiErrorMessage } from '../utils/tableApi.mjs'
 import {
@@ -109,6 +111,77 @@ function HistogramTable({ caption, bins }) {
   )
 }
 
+// Render above scrolling panels so the tooltip stays visible inside the package explorer.
+function ColumnActionButton({ tooltip, disabled = false, children, ...props }) {
+  const id = useId()
+  const target = useRef(null)
+  const timer = useRef(null)
+  const [open, setOpen] = useState(false)
+  const show = () => { clearTimeout(timer.current); setOpen(true) }
+  const showAfterHover = () => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setOpen(true), 250)
+  }
+  const hideAfterHover = () => {
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      if (!target.current?.contains(document.activeElement)) setOpen(false)
+    }, 150)
+  }
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+  useEffect(() => {
+    if (!open) return undefined
+    const dismiss = (event) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      clearTimeout(timer.current)
+      setOpen(false)
+    }
+    document.addEventListener('keydown', dismiss, true)
+    return () => document.removeEventListener('keydown', dismiss, true)
+  }, [open])
+
+  return (
+    <>
+      <span
+        ref={target}
+        className="d-inline-flex"
+        tabIndex={disabled ? 0 : undefined}
+        aria-describedby={disabled && open ? id : undefined}
+        onMouseEnter={showAfterHover}
+        onMouseLeave={hideAfterHover}
+        onFocus={show}
+        onBlur={hideAfterHover}
+      >
+        <button
+          {...props}
+          type="button"
+          className="btn btn-sm tcv-icon-btn"
+          onClick={(event) => {
+            clearTimeout(timer.current)
+            setOpen(false)
+            props.onClick?.(event)
+          }}
+          disabled={disabled}
+          aria-describedby={open ? id : undefined}
+          style={disabled ? { pointerEvents: 'none' } : undefined}
+        >
+          {children}
+        </button>
+      </span>
+      <Overlay target={() => target.current} show={open} placement="top" flip>
+        {overlayProps => (
+          <Tooltip id={id} {...overlayProps} className="tcv-action-tooltip" onMouseEnter={show} onMouseLeave={hideAfterHover}>
+            {tooltip}
+          </Tooltip>
+        )}
+      </Overlay>
+    </>
+  )
+}
+
 function ValueRow({ item, rowCount, columnName, tableTitle, onFilter, onAsk }) {
   const shown = displayValue(item.value)
   const title = valueTitle(item.value, item.truncated)
@@ -128,28 +201,24 @@ function ValueRow({ item, rowCount, columnName, tableTitle, onFilter, onAsk }) {
         <small>{formatPercent(item.count, rowCount)}</small>
       </div>
       <div className="tcv-value-actions">
-        <button
-          type="button"
-          className="btn btn-sm tcv-icon-btn"
+        <ColumnActionButton
           onClick={() => onFilter?.({ column: columnName, op: 'is', value: String(item.value) })}
           disabled={item.truncated}
           aria-label={item.truncated
             ? `Cannot filter on this value: it was cut short because it is longer than 300 characters`
             : `Show the ${pluralize(item.count, 'row')} where ${columnName} is "${item.value}"`}
-          title={item.truncated ? 'This value was cut short, so rows cannot be filtered on it exactly' : 'Show these rows'}
+          tooltip={item.truncated ? 'This value was cut short, so it cannot be used to filter rows' : 'Show rows with this value'}
         >
           <i className="bi bi-funnel" aria-hidden="true"></i>
-        </button>
+        </ColumnActionButton>
         {onAsk && (
-          <button
-            type="button"
-            className="btn btn-sm tcv-icon-btn"
+          <ColumnActionButton
             onClick={() => onAsk(askValueText(tableTitle, columnName, item.value, item.count))}
             aria-label={`Ask ChatIPT about the value "${item.value}" in ${columnName}`}
-            title="Ask ChatIPT about this value"
+            tooltip="Ask ChatIPT about this value"
           >
             <i className="bi bi-chat-left-text" aria-hidden="true"></i>
-          </button>
+          </ColumnActionButton>
         )}
       </div>
     </li>
@@ -171,25 +240,21 @@ function BlankRow({ blank, rowCount, columnName, tableTitle, onFilter, onAsk }) 
         <small>{formatPercent(blank, rowCount)}</small>
       </div>
       <div className="tcv-value-actions">
-        <button
-          type="button"
-          className="btn btn-sm tcv-icon-btn"
+        <ColumnActionButton
           onClick={() => onFilter?.({ column: columnName, op: 'blank' })}
           aria-label={`Show the ${pluralize(blank, 'row')} where ${columnName} is blank`}
-          title="Show these rows"
+          tooltip="Show rows where this column is blank"
         >
           <i className="bi bi-funnel" aria-hidden="true"></i>
-        </button>
+        </ColumnActionButton>
         {onAsk && (
-          <button
-            type="button"
-            className="btn btn-sm tcv-icon-btn"
+          <ColumnActionButton
             onClick={() => onAsk(askBlankText(tableTitle, columnName, blank))}
             aria-label={`Ask ChatIPT about the blank rows in ${columnName}`}
-            title="Ask ChatIPT about these blanks"
+            tooltip="Ask ChatIPT about missing values"
           >
             <i className="bi bi-chat-left-text" aria-hidden="true"></i>
-          </button>
+          </ColumnActionButton>
         )}
       </div>
     </li>

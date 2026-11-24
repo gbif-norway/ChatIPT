@@ -273,6 +273,8 @@
 .tcv-icon-btn:hover:not(:disabled) { border-color: var(--app-border); color: var(--app-ink); }
 .tcv-icon-btn:disabled { opacity: 0.35; }
 
+.tcv-action-tooltip { pointer-events: auto; }
+
 .tcv-facts { display: flex; flex-wrap: wrap; gap: 0.5rem 1.5rem; margin: 0.8rem 0 0; }
 .tcv-facts > div { min-width: 0; }
 .tcv-facts dt { color: var(--app-muted); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
