@@ -1,4 +1,4 @@
-"""Carry external taxon concepts into a Taxon core without changing its joins."""
+"""Project reviewed COL identifiers for GBIF without changing authoritative data or joins."""
 import re
 from collections import defaultdict
 
@@ -6,12 +6,49 @@ from api import taxon_matching
 
 
 COL_TAXON_URL = re.compile(
-    rf'{re.escape(taxon_matching.CHECKLISTBANK_API)}/dataset/[1-9][0-9]*/taxon/[a-zA-Z0-9][a-zA-Z0-9._~-]*'
+    rf'{re.escape(taxon_matching.CHECKLISTBANK_API)}/dataset/[1-9][0-9]*/taxon/(?P<usage>[a-zA-Z0-9][a-zA-Z0-9._~-]*)'
 )
 
 
 def _text(value):
     return '' if taxon_matching._is_blank(value) else str(value).strip()
+
+
+def reviewed_col_ids(tables):
+    """Map only review-owned release URLs to GBIF's supported COL identifier scheme.
+
+    An arbitrary ChecklistBank URL may refer to a different checklist. Ownership, rather
+    than URL shape alone, establishes that ChatIPT generated it from a reviewed COL match.
+    Matching by value also covers IDs copied from identification to a projection table.
+    """
+    identifiers = {}
+    for table in tables:
+        owned = table.reviewed_taxon_ids or {}
+        if not isinstance(owned, dict):
+            continue
+        for reference in owned.values():
+            match = COL_TAXON_URL.fullmatch(reference) if isinstance(reference, str) else None
+            if match:
+                identifiers[reference] = f"col:{match['usage']}"
+    return identifiers
+
+
+def project_col_ids(frame, identifiers, exclude=()):
+    """Return an export copy with review-owned IDs in GBIF's lookup format.
+
+    taxonID can also be an archive join key; callers exclude core IDs and extension
+    foreign keys. Source-supplied IDs and the original frames always remain intact.
+    https://techdocs.gbif.org/en/data-publishing/LSID-lookup
+    """
+    projected = frame.copy()
+    if not identifiers:
+        return projected
+    excluded = {str(column).casefold() for column in exclude}
+    for column in projected:
+        if str(column).casefold() in {'taxonid', 'taxonconceptid'} - excluded:
+            projected[column] = projected[column].map(
+                lambda value: identifiers.get(value, value) if isinstance(value, str) else value)
+    return projected
 
 
 def fill_concept_ids(core, resources):

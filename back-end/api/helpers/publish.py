@@ -29,6 +29,7 @@ from api.dwc_specs import (
     is_gbif_basis_of_record,
 )
 from api.helpers import discord_bot
+from api.taxon_projection import project_col_ids
 from api.publication_validation import utf8_serialization_errors
 
 # Get the base directory for templates
@@ -1980,15 +1981,23 @@ def upload_dwca(
     dataset_id=None,
     drop_unmapped_columns: bool = False,
     provisional: bool = False,
+    reviewed_taxon_ids: dict | None = None,
 ):
-    df_core = _sanitize_dataframe_for_utf8_export(df_core)
+    reviewed_taxon_ids = reviewed_taxon_ids or {}
+    df_core = project_col_ids(
+        _sanitize_dataframe_for_utf8_export(df_core), reviewed_taxon_ids,
+        exclude=(CORE_SCHEMAS[core_type].core_id_column,),
+    )
     if core_type == DarwinCoreCoreType.OCCURRENCE:
         df_core = _dwca_occurrence_status(df_core)
     extensions = [
         (
-            _dwca_occurrence_status(_sanitize_dataframe_for_utf8_export(ext_df))
-            if ext_type == DarwinCoreExtensionType.OCCURRENCE
-            else _sanitize_dataframe_for_utf8_export(ext_df),
+            project_col_ids(
+                _dwca_occurrence_status(_sanitize_dataframe_for_utf8_export(ext_df))
+                if ext_type == DarwinCoreExtensionType.OCCURRENCE
+                else _sanitize_dataframe_for_utf8_export(ext_df),
+                reviewed_taxon_ids, exclude=(core_id_column,),
+            ),
             ext_type,
             core_id_column,
         )

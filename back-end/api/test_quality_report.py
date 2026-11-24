@@ -44,6 +44,28 @@ class RenderGbifValidationTests(SimpleTestCase):
         self.assertIn("Informational only: COUNTRY_DERIVED_FROM_COORDINATES (10)", text)
 
 
+    def test_only_review_generated_id_failures_get_projection_guidance(self):
+        import copy
+        link = 'https://api.checklistbank.org/dataset/316691/taxon/45CS7'
+        for code, term in [('TAXON_ID_NOT_FOUND', 'taxonID'),
+                           ('TAXON_CONCEPT_ID_NOT_FOUND', 'taxonConceptID')]:
+            for value in (link, 'col:45CS7'):
+                for key in (f'dwc:{term}', f'http://rs.tdwg.org/dwc/terms/{term}'):
+                    with self.subTest(code=code, value=value, key=key):
+                        validation = copy.deepcopy(FINISHED_VALIDATION)
+                        validation['metrics']['files'][0]['issues'] = [{
+                            'issue': code, 'count': 2, 'issueCategory': 'OCC_INTERPRETATION_BASED',
+                            'samples': [{'recordId': 'o1', 'relatedData': {key: value}}],
+                        }]
+                        text = render_gbif_validation(validation, reviewed_taxon_ids={link: 'col:45CS7'})
+                        self.assertIn(f'{code} [OCC_INTERPRETATION_BASED]: 2 row(s)', text)
+                        self.assertIn('review-generated COL identifiers', text)
+                        self.assertIn('Re-export an archive', text)
+                        self.assertIn('archive join keys are intentionally retained', text)
+                        self.assertIn('Other IDs and name/ID conflicts still need checking', text)
+                        self.assertNotIn('review-generated COL identifiers', render_gbif_validation(validation))
+
+
 @patch("api.quality_report.agent_tools.inspect_publication_artifacts", return_value={"preflight": {"valid": True}})
 class PrepareGateReportTests(TestCase):
     def setUp(self):
@@ -367,6 +389,13 @@ class RefinementReportTests(TestCase):
             {"event_pk": "e1", "eventDate": "2018-06-30", "year": "2018"},
             {"event_pk": "e2", "eventDate": "2018-06-30", "year": "2019"},
         ]))
+        link = 'https://api.checklistbank.org/dataset/316691/taxon/45CS7'
+        identification = Table.objects.create(dataset=self.dataset, title='identification',
+            reviewed_taxon_ids={'i1': link}, df=pd.DataFrame([
+                {'identification_pk': 'i1', 'occurrence_fk': 'o1', 'scientificName': 'Myrmica sabuleti', 'taxonID': link},
+                {'identification_pk': 'i2', 'occurrence_fk': 'o2', 'scientificName': 'Lasius paralienus',
+                 'taxonID': 'https://api.checklistbank.org/dataset/316691/taxon/3SGY8'},
+            ]))
         captured = {}
 
         def capture_archive(_client, _bucket, _name, local_path):
@@ -384,6 +413,10 @@ class RefinementReportTests(TestCase):
         self.assertEqual(captured["core"]["occurrenceStatus"].tolist(), ["present", "absent"])
         self.assertEqual(captured["core"]["year"].tolist(), ["", "2019"])
         self.assertEqual(captured["core"]["eventDate"].tolist(), ["2018-06-30"] * 2)
+        self.assertEqual(captured['core']['taxonID'].tolist(),
+                         ['col:45CS7', 'https://api.checklistbank.org/dataset/316691/taxon/3SGY8'])
+        identification.refresh_from_db()
+        self.assertEqual(identification.df['taxonID'].iloc[0], link)
         occurrence.refresh_from_db()
         self.assertEqual(occurrence.df["occurrenceStatus"].tolist(), ["detected", "notDetected"])
 

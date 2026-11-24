@@ -2996,7 +2996,7 @@ class UploadDwCA(OpenAIBaseModel):
 
     def run(self):
         from api.models import Agent, Dataset
-        from api.taxon_projection import fill_concept_ids
+        from api.taxon_projection import fill_concept_ids, reviewed_col_ids
 
         try:
             agent = Agent.objects.get(id=self.agent_id)
@@ -3162,6 +3162,7 @@ class UploadDwCA(OpenAIBaseModel):
                 eml_extra=dataset.eml,
                 additional_files=additional_files if additional_files else None,
                 dataset_id=dataset.id,
+                reviewed_taxon_ids=reviewed_col_ids(tables.values()),
             )
 
             core_choice_map = {

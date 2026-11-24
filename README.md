@@ -163,6 +163,14 @@ conflicting years remain available to the validator. Authoritative DwC-DP tables
 retain all source values, and their vocabulary checks accept both the current
 detection terms and legacy presence terms.
 
+Scientific-name reviews retain release-specific ChecklistBank taxon URLs in the
+authoritative DwC-DP. Both provisional and final DwC-A exports translate only
+review-generated COL identifiers to GBIF's supported `col:<id>` format, including
+IDs copied from identification to occurrence projections and Taxon-core concept
+links. Source-supplied IDs, Taxon-core join keys and extension foreign keys stay
+intact. See the [identifier compatibility investigation](docs/gbif-taxon-identifiers.md)
+for the validator evidence and remaining limits.
+
 ## Deployment docs
 
 Operational deployment instructions are maintained in [`DEPLOYMENT.md`](DEPLOYMENT.md).

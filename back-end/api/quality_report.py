@@ -3,6 +3,7 @@
 import datetime
 import json
 import os
+import re
 from urllib.parse import urlparse
 
 import pandas as pd
@@ -11,6 +12,7 @@ from django.utils import timezone
 from api import agent_tools, dna_projection, gbif_pause
 from api.dwc_specs import DarwinCoreCoreType, DarwinCoreExtensionType
 from api.publication_validation import _as_integer, _is_blank
+from api.taxon_projection import reviewed_col_ids
 
 
 REPORT_FLAG = 'quality_report'
@@ -50,7 +52,9 @@ def _sample_text(sample):
     return f'{prefix}: {values or "(no values reported)"}'
 
 
-def render_gbif_validation(validation, skip_files=()):
+def render_gbif_validation(validation, skip_files=(), reviewed_taxon_ids=None):
+    reviewed_taxon_ids = reviewed_taxon_ids or {}
+    reviewed_values = set(reviewed_taxon_ids) | set(reviewed_taxon_ids.values())
     status = validation.get('status', 'NOT_RUN')
     if status == agent_tools.GBIF_NOT_APPLICABLE_STATUS:
         return f"Status {status}; archive {validation.get('url')}. {validation.get('message')}"
@@ -87,6 +91,20 @@ def render_gbif_validation(validation, skip_files=()):
                 informational.append(f"{code} ({issue.get('count')})")
                 continue
             lines.append(f"  * {code} [{issue.get('issueCategory', '')}]: {issue.get('count')} row(s)")
+            if code in {'TAXON_ID_NOT_FOUND', 'TAXON_CONCEPT_ID_NOT_FOUND'}:
+                term = 'taxonID' if code == 'TAXON_ID_NOT_FOUND' else 'taxonConceptID'
+                if any(re.split(r'[:/#]', str(key))[-1] == term and value in reviewed_values
+                       for sample in issue.get('samples') or []
+                       for key, value in (sample.get('relatedData') or {}).items()):
+                    lines.append(
+                        "      Samples include ChatIPT review-generated COL identifiers. Release URLs "
+                        "are retained in the authoritative DwC-DP; new GBIF projections use col:<id>. "
+                        "Re-export an archive containing old lookup URLs; URLs used as archive join keys "
+                        "are intentionally retained and need no repeated re-export. If col:<id> also fails, "
+                        "check the validator's taxonomy and release compatibility. These flags alone "
+                        "do not justify changing source identifications or discarding reviewed concepts. "
+                        "Other IDs and name/ID conflicts still need checking."
+                    )
             seen = set()
             for sample in issue.get('samples') or []:
                 values = json.dumps(sample.get('relatedData') or {}, sort_keys=True)
@@ -137,7 +155,8 @@ def build_gate_report(dataset, gbif_note=None):
         ('EXPORTED ARCHIVE AND EML (InspectPublicationArtifacts)', lambda: _archive_section(dataset)),
         (
             'GBIF VALIDATOR RESULT FOR THE CURRENT DwC-A',
-            lambda: gbif_note or render_gbif_validation(dataset.dwca_validation or {}),
+            lambda: gbif_note or render_gbif_validation(
+                dataset.dwca_validation or {}, reviewed_taxon_ids=reviewed_col_ids(dataset.table_set.all())),
         ),
     ]
     body = '\n\n'.join(f"## {title}\n{_clip(_section(build))}" for title, build in sections)
@@ -439,7 +458,10 @@ def _delete_archive(url):
 
 def render_refinement_report(dataset, note=None):
     record = dataset.provisional_dwca_validation or {}
-    gbif = note or render_gbif_validation(record.get('validation') or {}, skip_files=('eml.xml',))
+    gbif = note or render_gbif_validation(
+        record.get('validation') or {}, skip_files=('eml.xml',),
+        reviewed_taxon_ids=reviewed_col_ids(dataset.table_set.all()),
+    )
     if record.get('note'):
         gbif = f"{record['note']}\n{gbif}"
     return (
@@ -525,6 +547,7 @@ def start_refinement_report(agent):
             # The flattened core keeps DwC-DP keys that have no DwC-A term.
             drop_unmapped_columns=True,
             provisional=True,
+            reviewed_taxon_ids=reviewed_col_ids(dataset.table_set.all()),
         )
         key = agent_tools.submit_gbif_validation(record['url'])
     except Exception as exc:

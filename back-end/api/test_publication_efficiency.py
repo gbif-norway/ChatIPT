@@ -461,7 +461,7 @@ class PublicationErrorHandlingTests(TestCase):
         organisms = ['tip-a', 'tip-b', 'tip-c', 'tip-d', 'tip-e', 'tip-f']
         Table.objects.create(dataset=self.dataset, title='organism',
                              df=pd.DataFrame({'organism_pk': organisms}))
-        Table.objects.create(dataset=self.dataset, title='identification', df=pd.DataFrame([
+        Table.objects.create(dataset=self.dataset, title='identification', reviewed_taxon_ids={'i1': link}, df=pd.DataFrame([
             {'organism_fk': key, 'scientificName': 'Aus bus', 'taxonRank': 'species', 'taxonID': link,
              'taxonFormula': 'A'}
             for key in ['tip-a', 'tip-b', 'tip-c']
@@ -501,8 +501,34 @@ class PublicationErrorHandlingTests(TestCase):
         self.assertIn('taxonConceptID for 2 core rows', result)
         self.assertEqual([row['taxonID'] for row in written['core']], organisms)
         self.assertEqual([row['taxonConceptID'] for row in written['core']],
-                         [link, link, '', 'https://example.org/confirmed-concept', '', ''])
+                         ['col:65C72', 'col:65C72', '', 'https://example.org/confirmed-concept', '', ''])
         self.assertEqual([row[0] for row in written['ext']], organisms)
+
+    @patch("api.helpers.publish.Minio")
+    @patch("api.helpers.publish.upload_file")
+    def test_occurrence_projection_exports_review_ids_and_preserves_source_ids(self, upload_mock, _minio):
+        link = 'https://api.checklistbank.org/dataset/316691/taxon/45CS7'
+        supplied = 'https://api.checklistbank.org/dataset/999/taxon/3SGY8'
+        # The review owned the identification ID, later copied to the occurrence projection.
+        Table.objects.create(dataset=self.dataset, title='identification', reviewed_taxon_ids={'i1': link},
+            df=pd.DataFrame([{'identification_pk': 'i1', 'taxonID': link}]))
+        frame = pd.DataFrame([
+            {'occurrenceID': 'o1', 'scientificName': 'Myrmica sabuleti', 'taxonID': link, 'basisOfRecord': 'HumanObservation'},
+            {'occurrenceID': 'o2', 'scientificName': 'Other taxon', 'taxonID': supplied, 'basisOfRecord': 'HumanObservation'},
+        ])
+        core = Table.objects.create(dataset=self.dataset, title='publication_core', df=frame.copy())
+        written = {}
+
+        def capture_archive(client, bucket, object_name, local_path):
+            with zipfile.ZipFile(local_path) as archive:
+                written['core'] = list(csv.DictReader(io.StringIO(archive.read('occurrence.txt').decode())))
+
+        upload_mock.side_effect = capture_archive
+        result = UploadDwCA(agent_id=self.agent.id, core_table_id=core.id).run()
+        self.assertIn('successfully', result)
+        self.assertEqual([row['taxonID'] for row in written['core']], ['col:45CS7', supplied])
+        core.refresh_from_db()
+        pd.testing.assert_frame_equal(core.df, frame)
 
     @patch("api.agent_tools.discord_bot.send_discord_message")
     @patch("api.agent_tools.upload_dwca")
