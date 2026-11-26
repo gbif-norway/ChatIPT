@@ -5323,14 +5323,15 @@ class DwcDpAssertionRoutingPromptTests(SimpleTestCase):
         self.assertIn("assertion rows that only repeat a native field", text)
         self.assertIn("missing dedicated resources", text)
         self.assertIn("Resource count is never the optimization target", text)
-        self.assertIn("Collapse synthetic wrapper/child hierarchies", text)
+        self.assertIn("Unsupported structure and lost structure", text)
         self.assertIn("remove identification rows that contain only keys", text)
 
     def test_transformation_prompt_preserves_date_precision_and_avoids_empty_identifications(self):
         text = self.task_text["Data transformation"]
 
-        self.assertIn("Events represent real sampling or observation contexts", text)
-        self.assertIn("recurring locality text alone is insufficient", text)
+        self.assertIn("Model how the data were collected", text)
+        self.assertIn("both unsupported structure and lost structure are errors", text)
+        self.assertIn("Do not infer missing samples, non-detections, target scope, or reporting completeness", text)
         self.assertIn("One current scientificName normally remains on occurrence", text)
         self.assertIn("Preserve every supplied taxonomy rank", text)
         self.assertIn("never create key-only or blank identification rows", text)
@@ -5359,17 +5360,19 @@ class DwcDpAssertionRoutingPromptTests(SimpleTestCase):
     def test_transformation_prompt_asks_only_about_material_domain_ambiguity(self):
         text = self.task_text["Data transformation"]
 
-        self.assertIn("source-domain knowledge would materially change the graph or mapping", text)
-        self.assertIn("one grouped plain-language question", text)
-        self.assertIn("evidence, counts, best interpretation, and missing domain fact", text)
+        self.assertLess(text.index("Before finalizing the graph, examine how the records relate"),
+                        text.index("Inspect candidate resource relationships"))
+        self.assertIn("cites the specific evidence you found and explains what the answer would change", text)
+        self.assertIn("Do not ask about structure the data give no sign of", text)
+        self.assertIn("even if a valid package could be built without the answers", text)
         self.assertIn("Never ask the user to choose a Darwin Core table or field", text)
-        self.assertIn("preserve and document the evidence rather than guessing", text)
+        self.assertIn("preserve the evidence and document the uncertainty", text)
 
     def test_transformation_prompt_bounds_investigation_and_context_output(self):
         text = self.task_text["Data transformation"]
 
-        self.assertIn("at most three read-only Python calls", text)
-        self.assertIn("Each call must resolve a named decision", text)
+        self.assertIn("Batch related read-only checks and avoid repeated profiling", text)
+        self.assertIn("continue targeted investigation when needed to resolve a material question", text)
         self.assertIn("show at most five representative records total", text)
         self.assertIn("never print a complete dataframe or wide row", text)
         self.assertIn("GetDwcDpTableInfo(include_fields=false)", text)
@@ -5401,9 +5404,9 @@ class DwcDpAssertionRoutingPromptTests(SimpleTestCase):
         text = self.task_text["Data validation and refinement"]
 
         self.assertIn("Reconstruct and challenge the model-led routing", text)
-        self.assertIn("exactly one combined read-only Python audit", text)
-        self.assertIn("at most two targeted Python correction calls", text)
-        self.assertIn("Do not spend successive calls re-inspecting the same anomaly", text)
+        self.assertIn("Run a combined read-only Python audit", text)
+        self.assertIn("Batch related checks and avoid repeated profiling", text)
+        self.assertNotIn("unless absolutely necessary", text)
         self.assertIn("Do not repeat it unless the final validator reports", text)
         self.assertIn("Never assume blank `occurrenceID` means the row is irrelevant", text)
         self.assertIn("ask one focused question about the underlying data", text)
@@ -5412,9 +5415,8 @@ class DwcDpAssertionRoutingPromptTests(SimpleTestCase):
         self.assertIn("Complete source-column preservation", text)
         self.assertIn("every populated source column", text)
         self.assertIn("representing a source row does not prove", text)
-        self.assertIn("Missing Event hierarchy", text)
-        self.assertIn("several flat Events repeat within the same stable sampling unit", text)
-        self.assertIn("otherwise retain the flat structure and document why", text)
+        self.assertIn("check that the package reflects how the data were collected, in both directions", text)
+        self.assertIn("If the right structure depends on something only the user knows, ask", text)
         self.assertIn("RELATIONAL MODELLING CANDIDATES — REVIEWER ATTENTION", text)
         self.assertIn("deterministic attention aid", text)
         self.assertIn("not a modelling decision or completion gate", text)

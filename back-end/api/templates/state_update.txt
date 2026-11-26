@@ -50,7 +50,7 @@ NO PROGRESS: the last {{ no_progress_turns }} tool turns changed nothing: no tab
 {% if agent.task.name == "Publication package preparation" %}{% if not dwc_dp_export_current %}
 Next required step: the current DwC-DP tables are not exported yet. Fix what ValidateDwcDp reports by writing the affected tables, then call ExportDwcDp.
 {% elif not dwca_uploaded_this_task %}
-Next required step: the current DwC-DP tables are already validated and exported, so do not validate or export them again. Use Python now to create the temporary core table and one table per chosen extension (each with `_coreid`) from the DwC-DP tables, using the DWC-A TERM LEDGER below for term definitions, then call UploadDwCA. Where a term's fit is still uncertain, record it as a projection limitation or preserve it in dynamicProperties instead of looking it up again.
+Next required step: the current DwC-DP tables are already validated and exported, so do not validate or export them again. Use Python now to create the temporary core table and one table per chosen extension (each with `_coreid`) from the DwC-DP tables, using the DWC-A TERM LEDGER below for term definitions, then call UploadDwCA. Use definitions already in the ledger. If a specific missing definition prevents a mapping decision, request that clarification. Use `dynamicProperties` or document a projection limitation only when no native term safely expresses the fact.
 {% else %}
 Next required step: both packages exist. Record the projection decisions, coverage, and package URLs with SetStructureNotes, then call SetAgentTaskToComplete.
 {% endif %}{% endif %}
