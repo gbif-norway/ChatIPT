@@ -552,7 +552,7 @@ class RecordAndApplyTests(TestCase):
         self.assertEqual(taxon_matching.decision_preview(neodiscopoma), [
             {"field": "scientificName", "how": "set", "value": "Neodiscopoma splendida"},
             {"field": "scientificNameAuthorship", "how": "yours", "value": "(Kramer, 1882)"},
-            {"field": "taxonRank", "how": "set", "value": "species"},
+            {"field": "taxonRank", "how": "yours", "value": "species"},
         ])
         self.assertEqual(taxon_matching.decision_preview(spiders)[0], {"field": "scientificName", "how": "yours", "value": "Pająki"})
         self.assertEqual({item["how"] for item in taxon_matching.decision_preview(dinychus)}, {"empty"})

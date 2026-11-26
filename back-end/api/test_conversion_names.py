@@ -750,7 +750,8 @@ class NameDecisionAPITests(NamesCase):
         self.assertEqual(labels['Aus bus L.']['preview'], [
             {'field': 'scientificName', 'how': 'set', 'value': 'Aus bus'},
             {'field': 'scientificNameAuthorship', 'how': 'yours', 'value': 'L.'},
-            {'field': 'taxonRank', 'how': 'set', 'value': 'species'},
+            # Keep original writes the parser's rank only where the row has none.
+            {'field': 'taxonRank', 'how': 'yours', 'value': 'species'},
         ])
         self.assertEqual({item['how'] for item in labels['Eus sp.']['preview']}, {'empty'})
         self.assertEqual(labels['Cus dus (Smith) Jones 1900']['preview'], [

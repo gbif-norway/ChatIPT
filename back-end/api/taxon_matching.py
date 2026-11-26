@@ -111,6 +111,18 @@ RANK_ORDER = (
     "subfamily", "tribe", "subtribe", "genus", "subgenus", "section", "subsection", "series", "species aggregate",
     "species", "subspecies", "variety", "subvariety", "form", "subform",
 )
+_COMPACT_RANKS = {rank.replace(" ", ""): rank for rank in RANK_ORDER}
+
+
+def normal_rank(value):
+    """A supplied rank in RANK_ORDER's spelling ("speciesAggregate", "Species_Aggregate" -> "species aggregate").
+
+    Any other value is only casefolded, so ranks outside the list still compare as written.
+    """
+    text = " ".join(str(value or "").replace("_", " ").replace("-", " ").split()).casefold()
+    return _COMPACT_RANKS.get(text.replace(" ", ""), text)
+
+
 # Markers between the parts of a name; skipped when comparing names. "f. sp." (forma specialis) is one marker.
 _NAME_MARKERS = {
     "subsp.", "ssp.", "var.", "subvar.", "f.", "fo.", "forma", "subf.", "f.sp.", "agg.", "nothosubsp.", "nothovar.",
@@ -298,15 +310,18 @@ RANK_MARKER_WORDS = {"subsp.", "ssp.", "var.", "subvar.", "f.", "fo.", "forma", 
 def rank_change(asserted, supplied_rank, col_rank):
     """What COL's rank does to the rank the source supplies for its own name ("makes your genus an order"); else None.
 
-    Compared for a uninomial supplied at genus or above, and for a trinomial supplied at a specific infraspecific rank.
+    Compared for a uninomial supplied at genus or above, for a trinomial supplied at a specific infraspecific rank, and
+    for a binomial supplied as a species aggregate.
     """
     if supplied_rank not in RANK_ORDER or col_rank not in RANK_ORDER or supplied_rank == col_rank:
         return None
     parts = len(name_parts(asserted))
     uninomial = parts == 1 and RANK_ORDER.index(supplied_rank) <= RANK_ORDER.index("genus")
     trinomial = parts > 2 and supplied_rank in INFRASPECIFIC_RANKS and col_rank in INFRASPECIFIC_RANKS
+    # A binomial aggregate ("Tetramorium caespitum agg.") is broader than COL's species of the same name.
+    aggregate = parts == 2 and supplied_rank == "species aggregate"
     article = "an" if col_rank[:1] in "aeiou" else "a"
-    return f"makes your {supplied_rank} {article} {col_rank}" if uninomial or trinomial else None
+    return f"makes your {supplied_rank} {article} {col_rank}" if uninomial or trinomial or aggregate else None
 
 
 def unread_trailing_text(label):
@@ -925,7 +940,8 @@ def written_fields(kind, decided, keeps_name=False, label_authorship=None):
     "yours_or" keeps the row's own value and writes value where the row has none; "yours_or_label" does so with the
     row's own label as written.
     - keep: the label fills an empty scientificName; authorship and rank stay the row's own.
-    - parsed: the parser's name, and its rank when it has one; the row's own authorship, else the parsed one.
+    - parsed: the parser's name; the row's own authorship and rank, else the parsed ones. Keeping the original name
+      never overwrites a supplied rank (a binomial parses as a species, but the source may say species aggregate).
     - corrected: the typed name; authorship and rank stay the row's own.
     - empty: no name, authorship or rank.
     - any COL name: COL's name, rank and authorship. When it is the user's own name (keeps_name), the row's authorship
@@ -942,7 +958,7 @@ def written_fields(kind, decided, keeps_name=False, label_authorship=None):
         return {"scientificName": ("set", name), "scientificNameAuthorship": yours, "taxonRank": yours}
     if kind == "parsed":
         return {"scientificName": ("set", name), "scientificNameAuthorship": ("yours_or", authorship),
-                "taxonRank": ("set", rank) if rank else yours}
+                "taxonRank": ("yours_or", rank) if rank else yours}
     return {"scientificName": ("set", name),
             "scientificNameAuthorship": ("set", authorship) if authorship
             else ("yours_or", label_authorship or "") if keeps_name else ("set", ""),

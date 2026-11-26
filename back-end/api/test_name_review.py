@@ -95,6 +95,98 @@ class WorkflowParityTests(TestCase):
                 self.assertEqual(name_review.classify(chat['labels'][0]), name_review.classify(conversion['labels'][0]))
                 self.assertEqual([x['decision'] for x in chat['decisions'].values()], [x['decision'] for x in conversion['decisions'].values()])
 
+    def test_supplied_rank_spellings_compare_in_rank_order(self):
+        self.assertEqual(taxon_matching.normal_rank('speciesAggregate'), 'species aggregate')
+        self.assertEqual(taxon_matching.normal_rank(' Species_Aggregate '), 'species aggregate')
+        self.assertEqual(taxon_matching.normal_rank('Genus'), 'genus')
+        self.assertEqual(taxon_matching.normal_rank('morphospecies'), 'morphospecies')
+        self.assertEqual(taxon_matching.normal_rank(None), '')
+
+    def test_keeping_an_aggregate_name_keeps_its_supplied_rank_in_both_flows(self):
+        frame = pd.DataFrame({'verbatimIdentification': ['Tetramorium caespitum'] * 2,
+                              'scientificName': ['Tetramorium caespitum'] * 2,
+                              'scientificNameAuthorship': [pd.NA] * 2, 'taxonRank': ['speciesAggregate'] * 2})
+        parsed = {'usable': True, 'lossless': True, 'canonical': 'Tetramorium caespitum', 'rank': 'species'}
+        rows, conversion = self.reviews(frame, usage('Tetramorium caespitum', 'species'), parsed)
+        spec = {'decision': 'mine'}
+        taxon_review.change(rows, {'name_decisions': {str(rows[0].id): spec}})
+        name_review.set_decisions(conversion, {'Tetramorium caespitum': spec})
+        table = Table.objects.create(dataset=self.dataset, title='identification', df=frame.copy())
+        taxon_matching.apply_decisions(self.dataset, table, 'verbatimIdentification')
+        converted, _ = conversion_names.apply_name_decisions({'identification': frame.copy()}, conversion,
+            {'identification': [{'name': 'Tetramorium caespitum', 'authorship': pd.NA, 'rank': 'speciesAggregate'}] * 2})
+        self.assertEqual(list(table.df.taxonRank), ['speciesAggregate'] * 2)
+        self.assertEqual(list(converted['identification'].taxonRank), ['speciesAggregate'] * 2)
+
+    def test_an_aggregate_is_never_auto_accepted_as_cols_species(self):
+        cases = {
+            'whole label is an aggregate': ['speciesAggregate', 'speciesAggregate'],
+            'rows mix species and aggregate': ['species', 'speciesAggregate'],
+        }
+        for case, ranks in cases.items():
+            with self.subTest(case=case):
+                TaxonNameMatch.objects.filter(dataset=self.dataset).delete()
+                frame = pd.DataFrame({'verbatimIdentification': ['Solenopsis fugax'] * 2,
+                                      'scientificName': ['Solenopsis fugax'] * 2, 'taxonRank': ranks})
+                parsed = {'usable': True, 'lossless': True, 'canonical': 'Solenopsis fugax', 'rank': 'species'}
+                rows, conversion = self.reviews(frame, usage('Solenopsis fugax', 'species'), parsed)
+                classified = name_review.classify(conversion['labels'][0])
+                self.assertEqual(classified['kind'], 'check')
+                self.assertEqual(classified['reasons'][0]['code'], 'rank')
+                self.assertIn('species aggregate', classified['reasons'][0]['text'])
+                name_review.auto_accept(conversion)
+                taxon_review.initialize(rows)
+                self.assertEqual(conversion.get('decisions'), {})
+                self.assertEqual(rows[0].decision, 'pending')
+                self.assertEqual(name_review.classify(taxon_review.state(rows)['labels'][0]), classified)
+
+    def aggregate_review(self, ranks=('speciesAggregate', 'speciesAggregate')):
+        frame = pd.DataFrame({'verbatimIdentification': ['Solenopsis fugax'] * len(ranks),
+                              'scientificName': ['Solenopsis fugax'] * len(ranks), 'taxonRank': list(ranks)})
+        parsed = {'usable': True, 'lossless': True, 'canonical': 'Solenopsis fugax', 'rank': 'species'}
+        return self.reviews(frame, usage('Solenopsis fugax', 'species'), parsed)
+
+    def test_taking_cols_species_for_an_aggregate_needs_an_explicit_confirmation(self):
+        for ranks in (('speciesAggregate', 'speciesAggregate'), ('species', 'speciesAggregate')):
+            with self.subTest(ranks=ranks):
+                TaxonNameMatch.objects.filter(dataset=self.dataset).delete()
+                _, conversion = self.aggregate_review(ranks)
+                record = conversion['labels'][0]
+                self.assertEqual(name_review.col_choices(record)[0]['rank_change'], 'makes your species aggregate a species')
+                with self.assertRaisesMessage(name_review.NameDecisionError, 'makes your species aggregate a species'):
+                    name_review.set_decisions(conversion, {'Solenopsis fugax': {'decision': 'col'}})
+                name_review.set_decisions(conversion, {'Solenopsis fugax': {'decision': 'col', 'confirm_coarser': True}})
+                decision = conversion['decisions']['Solenopsis fugax']
+                self.assertEqual((decision['taxonRank'], decision['rankChange']),
+                                 ('species', 'makes your species aggregate a species'))
+                self.assertEqual(name_review.unconfirmed(conversion), {})
+
+    def test_mixed_species_and_aggregate_rows_name_both_ranks_in_their_group(self):
+        _, conversion = self.aggregate_review(('species', 'speciesAggregate'))
+        group = next(item for item in name_review.groups(conversion) if item['id'].startswith('check:rank'))
+        self.assertEqual(group['id'], 'check:rank:species aggregate:species')
+        self.assertEqual(group['signature'], {'code': 'rank', 'yours': 'species aggregate', 'col': 'species'})
+
+    def test_saved_automatic_species_decisions_for_aggregates_are_held_in_both_flows(self):
+        saved = {'decision': 'col', 'by': 'auto:exact', 'at': timezone.now().isoformat(), 'source': 'col',
+                 'scientificName': 'Tetramorium caespitum', 'scientificNameAuthorship': None, 'taxonRank': 'species',
+                 'usageId': 'col-1', 'taxonomicStatus': 'accepted', 'matchType': 'EXACT', 'changeKind': None,
+                 'nameRules': taxon_matching.NAME_RULES_VERSION}
+        match = {'matchType': 'EXACT', 'usage': usage('Tetramorium caespitum', 'species'), 'alternatives': []}
+        # Saved before ranks were normalised: the stored rank is only casefolded.
+        legacy = {'rank': 'speciesaggregate', 'source_rank': 'speciesaggregate', 'hints': {}, 'row_ranks': []}
+        row = TaxonNameMatch.objects.create(dataset=self.dataset, source_table='identification', record_count=28,
+            verbatim_label='Tetramorium caespitum', query={'scientificName': 'Tetramorium caespitum'}, supplied=legacy,
+            match=match, matched_at=timezone.now(), decision='accepted', decided_usage=saved)
+        self.assertEqual(taxon_review.effective_snapshot(row), {'decision': 'keep'})
+        conversion = {'labels': [{'label': 'Tetramorium caespitum', 'rows': 28, 'match': match, 'parsed': {},
+                                  **legacy}],
+                      'decisions': {'Tetramorium caespitum': saved}}
+        self.assertEqual(name_review.unconfirmed(conversion)['Tetramorium caespitum']['text'],
+                         'makes your species aggregate a species')
+        confirmed = {**saved, 'by': 'user', 'rankChange': 'makes your species aggregate a species', 'confirmedCoarser': True}
+        self.assertEqual(name_review.unconfirmed({**conversion, 'decisions': {'Tetramorium caespitum': confirmed}}), {})
+
     def test_interpreted_labels_are_never_auto_accepted(self):
         row = TaxonNameMatch.objects.create(dataset=self.dataset, source_table='identification', record_count=1,
             verbatim_label='Gull', query={'scientificName': 'Larus'}, match={'matchType': 'EXACT', 'usage': usage()}, matched_at=timezone.now())

@@ -10,7 +10,7 @@ from django.utils import timezone
 from api import taxon_matching
 from api.taxon_matching import (HINT_RANKS, INFRASPECIFIC_RANKS, NAME_RULES_VERSION, RANK_ORDER, TaxonServiceError,
     authorships_agree, col_authorship_agrees, corrected_name, implied_rank, name_change, name_parts,
-    own_name_kind, preview_items, rank_change, split_qualifier, unread_trailing_text, written_fields)
+    normal_rank, own_name_kind, preview_items, rank_change, split_qualifier, unread_trailing_text, written_fields)
 
 MAX_LABEL_CHARS = 500
 MAX_CONTEXT_CHARS = 100
@@ -113,6 +113,29 @@ def asserted_name(record):
     return parsed['canonical'] if parsed.get('usable') and parsed.get('canonical') else split_qualifier(record['label'])[0]
 
 
+def _source_rank(record):
+    """The rank every row of the label gives, in RANK_ORDER's spelling (older saved reviews stored it only casefolded,
+    as "speciesaggregate"); None when the rows give none or several."""
+    return normal_rank(record.get('source_rank')) or None
+
+
+def _row_ranks(record):
+    """Every rank the label's rows give when they give more than one, in RANK_ORDER's spelling."""
+    return {normal_rank(rank) for rank in record.get('row_ranks') or []}
+
+
+def _supplied_ranks(record):
+    source = _source_rank(record)
+    return {source} if source else _row_ranks(record)
+
+
+def _aggregate_rank(record):
+    """'species aggregate' when a binomial label is supplied as an aggregate on all or some of its rows, else None."""
+    if 'species aggregate' in _supplied_ranks(record) and len(name_parts(asserted_name(record))) == 2:
+        return 'species aggregate'
+    return None
+
+
 def asserted_rank(record):
     """The rank of the asserted name, when the name, the parser or same-name COL usages say what it is."""
     parsed = record.get('parsed') or {}
@@ -127,7 +150,7 @@ def asserted_rank(record):
     if len(same) == 1 and None not in same:
         return same.pop()
     # A uninomial is at genus rank or above, so a supplied "species" (as for "Larus sp.") says nothing about it.
-    source = record.get('source_rank')
+    source = _source_rank(record)
     return source if source in RANK_ORDER and RANK_ORDER.index(source) <= RANK_ORDER.index('genus') else None
 
 
@@ -271,7 +294,7 @@ def stem_usage(record):
     same_name_usages = [usage for usage, _ in candidates] + [usage for usage in _same_name_others(record, candidates[0][0])
                                                              if usage not in [item for item, _ in candidates]]
     ranks = {'genus' if usage.get('taxonRank') == 'subgenus' else usage.get('taxonRank') for usage in same_name_usages}
-    if candidates[0][1] and len(ranks) > 1 and record.get('source_rank') != candidates[0][0].get('taxonRank'):
+    if candidates[0][1] and len(ranks) > 1 and _source_rank(record) != candidates[0][0].get('taxonRank'):
         return None
     # Without a rank COL cannot say what the stem is ("Larus" could be written with the source's "species").
     if candidates[0][1] and candidates[0][0].get('taxonRank') not in RANK_ORDER:
@@ -354,8 +377,13 @@ def _usage_doubtful(record):
 
 
 def _rank_change(record, usage):
-    """What a COL usage does to the rank the source supplies for its own name (taxon_matching.rank_change); else None."""
-    return rank_change(asserted_name(record), record.get('source_rank'), (usage or {}).get('taxonRank'))
+    """What a COL usage does to the rank the source supplies for its own name (taxon_matching.rank_change); else None.
+
+    Rows of one binomial that give species and species aggregate are compared as the aggregate: taking COL's species
+    would narrow those rows.
+    """
+    supplied = _source_rank(record) or _aggregate_rank(record)
+    return rank_change(asserted_name(record), supplied, normal_rank((usage or {}).get('taxonRank')) or None)
 
 
 def _stem_confirmation(record, stem):
@@ -380,13 +408,18 @@ def _rank_conflict(record):
     The COL rank is the exact match's, or for "sp."/"indet." names the stem's. A "species" given for "Larus sp." is
     below genus and says nothing about the stem.
     """
-    source_rank = record.get('source_rank')
-    supplied = {source_rank} if source_rank else set(record.get('row_ranks') or [])
+    source_rank = _source_rank(record)
+    supplied = _supplied_ranks(record)
     if supplied & INFRASPECIFIC_RANKS and len(name_parts(asserted_name(record))) > 2:
         # An unmarked trinomial supplied as a variety (on any of its rows) is not COL's subspecies; a broad "species" is
         # tolerated.
         col_rank = (_same_name_match(record) or {}).get('taxonRank')
         return col_rank if col_rank in INFRASPECIFIC_RANKS and supplied & INFRASPECIFIC_RANKS - {col_rank} else None
+    if _aggregate_rank(record):
+        # An aggregate ("Tetramorium caespitum agg.") is broader than COL's species of the same name: taking COL's
+        # rank would claim a species-level identification the source does not make.
+        col_rank = normal_rank((_same_name_match(record) or {}).get('taxonRank'))
+        return col_rank if col_rank in RANK_ORDER and col_rank != 'species aggregate' else None
     if source_rank not in RANK_ORDER or RANK_ORDER.index(source_rank) > RANK_ORDER.index('genus'):
         return None
     if len(name_parts(asserted_name(record))) != 1:
@@ -396,6 +429,16 @@ def _rank_conflict(record):
     else:
         col_rank = (_same_name_match(record) or {}).get('taxonRank')
     return col_rank if col_rank in RANK_ORDER and col_rank != source_rank else None
+
+
+def _rank_pair(record):
+    """(the supplied rank, COL's rank) behind a rank conflict, else None; shared by checks, warnings and group labels."""
+    col_rank = _rank_conflict(record)
+    if not col_rank:
+        return None
+    yours = _source_rank(record) or _aggregate_rank(record) or next(
+        (rank for rank in sorted(_row_ranks(record)) if rank in INFRASPECIFIC_RANKS and rank != col_rank), None)
+    return (yours, col_rank) if yours else None
 
 
 def _lineage(record):
@@ -426,10 +469,9 @@ def _conflicts(record):
             rank = usage.get('taxonRank') or 'unknown rank'
             suffix = ' — a broader group' if found.get('kind') == 'coarser' else ''
             out.append(('name', 'check:name', f'Catalogue of Life has {name} ({rank}) instead{suffix}'))
-    col_rank = _rank_conflict(record)
-    if col_rank:
-        yours = record.get('source_rank') or next(rank for rank in sorted(record.get('row_ranks') or [])
-                                                  if rank in INFRASPECIFIC_RANKS and rank != col_rank)
+    pair = _rank_pair(record)
+    if pair:
+        yours, col_rank = pair
         out.append(('rank', f"check:rank:{yours}:{col_rank}",
                     f"Your file says {yours}; Catalogue of Life has this name as {_article(col_rank)} {col_rank}"))
     idcheck = match.get('idCheck') or {}
@@ -689,7 +731,7 @@ def groups(state, classified=None):
             # A "sp." name decided by COL's name publishes its stem, in any group.
             is_stem = (kind == 'uncertain' or qualifier_kind(record) == 'uncertain') and bool(stem_usage(record))
             found = change(record, target, 'EXACT' if is_stem else (record.get('match') or {}).get('matchType'))
-            source_rank, target_rank = record.get('source_rank'), target.get('taxonRank')
+            source_rank, target_rank = _source_rank(record), target.get('taxonRank')
             rank_broader = source_rank in RANK_ORDER and target_rank in RANK_ORDER and taxon_matching.rank_above(target_rank, source_rank)
             rank_change = _rank_change(record, target)
             if is_stem:
@@ -715,7 +757,7 @@ def groups(state, classified=None):
             # The rank written differs from the supplied one (a "species" beside a "sp." stem says nothing about it).
             sp_noise = is_stem and source_rank in RANK_ORDER and RANK_ORDER.index(source_rank) > RANK_ORDER.index('genus')
             # Rows of one label may give several ranks (no single source_rank): any that differs counts.
-            row_ranks = set(record.get('row_ranks') or []) or ({source_rank} if source_rank else set())
+            row_ranks = _row_ranks(record) or ({source_rank} if source_rank else set())
             if rank_change or (target_rank and any(rank != target_rank for rank in row_ranks) and not sp_noise):
                 counts.update(rank=1)
         signature = None
@@ -735,7 +777,8 @@ def groups(state, classified=None):
                                  'col': ((record.get('match') or {}).get('matchedId') or {}).get('scientificName')
                                  or (idcheck.get('usage') or {}).get('scientificName')}
                 elif code == 'rank':
-                    signature = {'code': code, 'yours': record.get('source_rank'), 'col': _rank_conflict(record)}
+                    yours, col_rank = _rank_pair(record) or (_source_rank(record), _rank_conflict(record))
+                    signature = {'code': code, 'yours': yours, 'col': col_rank}
                 else:
                     signature = {'code': code, 'yours': asserted_name(record),
                                  'col': ((record.get('match') or {}).get('usage') or {}).get('scientificName')}
@@ -1020,6 +1063,11 @@ def _unconfirmed_replacement(record, decision):
     """
     if decision.get('decision') not in {'col', 'alternative', 'stem'} or decision.get('confirmedCoarser'):
         return None
+    # A rank change found by rules newer than the decision (a species taken for a species aggregate) was never shown,
+    # so an automatic or group choice that makes it is held, whatever rules stamped it.
+    narrowed = _rank_change(record, {'taxonRank': decision.get('taxonRank')})
+    if narrowed and not decision.get('rankChange') and str(decision.get('by') or '').startswith(('bulk:', 'auto:')):
+        return {'kind': 'rank', 'confirm': True, 'text': narrowed}
     if 'changeKind' in decision and decision.get('nameRules') == NAME_RULES_VERSION:
         return None
     match = record.get('match') or {}
@@ -1086,7 +1134,7 @@ def _entry(record, decisions, held=(), classification=None, release=None):
             'decision_unconfirmed': record_key(record) in held,
             'decision_held': ({'kind': held[record_key(record)]['kind'], 'text': held[record_key(record)]['text']}
                               if record_key(record) in held else None),
-            'rank_mismatch': bool(record.get('source_rank') and usage.get('taxonRank') and record['source_rank'] != usage['taxonRank']),
+            'rank_mismatch': bool(_source_rank(record) and usage.get('taxonRank') and _source_rank(record) != usage['taxonRank']),
             'offers': {'parsed': bool(parsed and parsed.get('usable')), 'col': bool(usage.get('scientificName'))},
             'col_choices': choices,
             # COL's own pick replaces the user's name with a coarser or different taxon: keeping the name is the safe default.
@@ -1386,9 +1434,9 @@ def collect_records(tables, max_labels=MAX_LABELS, max_label_chars=MAX_LABEL_CHA
             values = record['context'].get(rank) or ()
             if len(values) > 1 and len({_hint_normal(value) for value in values}) == 1:
                 context[rank] = sorted(values)[0]
-        ranks = {value.casefold() for value in record['context'].get('taxonRank') or ()}
+        ranks = {normal_rank(value) for value in record['context'].get('taxonRank') or ()}
         if len(ranks) == 1:
-            # "Genus" and "genus" are one supplied rank.
+            # "Genus", "genus" and "speciesAggregate"/"species aggregate" are each one supplied rank.
             context['taxonRank'] = ranks.pop()
         qualifier = split_qualifier(record['label'])[1]
         # Supplied authorships are kept for automatic defaults and explicit replacement counts.
@@ -1402,12 +1450,14 @@ def collect_records(tables, max_labels=MAX_LABELS, max_label_chars=MAX_LABEL_CHA
         mixed_hints = ['kingdom'] if 'kingdom' in hint_values else []
         # A uninomial's rows giving two ranks at genus or above ("Anura" order and genus) may be two taxa; a "species"
         # beside "Larus sp." says nothing about the uninomial and is ignored.
-        high_ranks = {value.casefold() for value in record['context'].get('taxonRank', ())
-                      if value.casefold() in RANK_ORDER and RANK_ORDER.index(value.casefold()) <= RANK_ORDER.index('genus')}
+        high_ranks = {normal_rank(value) for value in record['context'].get('taxonRank', ())
+                      if normal_rank(value) in RANK_ORDER and RANK_ORDER.index(normal_rank(value)) <= RANK_ORDER.index('genus')}
         if len(high_ranks) > 1 and len(name_parts(split_qualifier(record['label'])[0])) == 1:
             mixed_hints.append('rank')
-        rank_counts = Counter({key: count for key, count in record['context_counts'].get('taxonRank', {}).items()
-                               if key in high_ranks})
+        rank_counts = Counter()
+        for key, count in record['context_counts'].get('taxonRank', {}).items():
+            if normal_rank(key) in high_ranks:
+                rank_counts[normal_rank(key)] += count
         source_ids = {}
         for field, values in record['source_ids'].items():
             if len(values) == 1:
@@ -1421,9 +1471,9 @@ def collect_records(tables, max_labels=MAX_LABELS, max_label_chars=MAX_LABEL_CHA
                 'hint_values': hint_values,
                 'rank_values': [[value, count] for value, count in rank_counts.most_common(3)] if 'rank' in mixed_hints else [],
                 # Every rank the label's rows give, when they give more than one (for the counts a group choice shows).
-                'row_ranks': sorted({key.casefold() for key in record['context_counts'].get('taxonRank', {})})[:20]
-                             if len(record['context_counts'].get('taxonRank', {})) > 1 else [],
-                'source_rank': context.get('taxonRank', '').lower() or None, 'qualifier': qualifier,
+                'row_ranks': sorted({normal_rank(key) for key in record['context_counts'].get('taxonRank', {})})[:20]
+                             if len({normal_rank(key) for key in record['context_counts'].get('taxonRank', {})}) > 1 else [],
+                'source_rank': normal_rank(context.get('taxonRank')) or None, 'qualifier': qualifier,
                 'source_authorships': authorships[:MAX_AUTHORSHIPS],
                 'authorships_truncated': len(authorships) > MAX_AUTHORSHIPS or bool(record.get('authorship_overlong')),
                 'source_ids': source_ids}
