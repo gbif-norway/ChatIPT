@@ -58,8 +58,13 @@ const packageStory = (packageTables) => {
     .filter((table) => table.title.endsWith('-assertion'))
     .reduce((sum, table) => sum + (table.row_count || 0), 0)
   if (assertions > 0) items.push(pluralize(assertions, 'assertion'))
+  if (counts.has('taxonomy-name-usage')) items.push(pluralize(counts.get('taxonomy-name-usage'), 'taxon name'))
   return items
 }
+
+// A checklist alone: only ChatIPT taxonomy resources, exported with the general Data Package profile.
+const isTaxonomyOnly = (packageTables) =>
+  packageTables.length > 0 && packageTables.every((table) => table.title.startsWith('taxonomy-'))
 
 const profileVersion = (profileUrl, schemaVersion) => {
   const match = String(profileUrl || '').match(/dwc-dp\/([^/]+)\/dwc-dp-profile/)
@@ -131,6 +136,7 @@ export default function DatasetPanel({
   const showPackages = hasPackage || Boolean(dataset?.dwca_url)
   const final = Boolean(dataset?.package_ready || dataset?.published_at)
   const story = packageStory(packageTables)
+  const taxonomyOnly = isTaxonomyOnly(packageTables)
   const dpState = dwcDpState(dataset)
   const archive = dataset?.dwca_summary || null
   const archiveCheck = archive ? dwcaCheck(archive.validation) : null
@@ -202,10 +208,12 @@ export default function DatasetPanel({
 
           <article className="dataset-panel-card" aria-labelledby="dataset-panel-dwc-dp">
             <div className="dataset-panel-card-head">
-              <h3 id="dataset-panel-dwc-dp">Darwin Core Data Package</h3>
+              <h3 id="dataset-panel-dwc-dp">{taxonomyOnly ? 'Taxonomy data package' : 'Darwin Core Data Package'}</h3>
               <Tip
                 label="About the Data Package"
-                text="The complete dataset, with every linked table. It is the authoritative version; the archive below is made from it."
+                text={taxonomyOnly
+                  ? 'The complete checklist, with every linked table. Darwin Core Data Packages have no table for taxa, so it uses the general Data Package format. It is the authoritative version; the archive below is made from it.'
+                  : 'The complete dataset, with every linked table. It is the authoritative version; the archive below is made from it.'}
               />
               <StateBadge state={dpState} />
             </div>
@@ -234,7 +242,7 @@ export default function DatasetPanel({
                 </a>
               )}
             </div>
-            {dataset.dwc_dp_url && (schema.version || standard.profile) && (
+            {dataset.dwc_dp_url && !taxonomyOnly && (schema.version || standard.profile) && (
               <p className="dataset-panel-meta">
                 DwC-DP {profileVersion(standard.profile, schema.version)}
                 {schema.source ? (

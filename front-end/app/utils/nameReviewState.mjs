@@ -32,12 +32,16 @@ export const choiceGroups = entry => {
 // The shared choices for one name (see NameChoices): COL's pick, the stem of an "sp." name, then other COL names.
 export const reviewChoices = entry => {
   const { main, sameName, others } = choiceGroups(entry)
+  const column = entry?.verbatim_column || undefined
   const shape = (choice, text) => ({ decision: choice.decision, usage: choice.usage, usageId: choice.usage?.id, text,
-    warning: replacementWarning(choice, entry.rows) })
+    warning: replacementWarning(choice, entry.rows, column) })
   return {
+    verbatimColumn: column,
+    // A checklist name must keep a name, so "Don't publish a name" is not offered for it.
+    allowsEmpty: entry?.allows_empty !== false,
     main: main && shape(main, `Use ${formatName(main.usage)}`),
     stem: entry?.stem?.scientificName ? { decision: 'stem', usage: entry.stem, text: `Use ${formatName(entry.stem)}`,
-      warning: replacementWarning({ usage: entry.stem, rank_change: entry.stem_confirm }, entry.rows) } : null,
+      warning: replacementWarning({ usage: entry.stem, rank_change: entry.stem_confirm }, entry.rows, column) } : null,
     sameName: sameName.map(choice => shape(choice, `Use ${choiceLabel(choice)}${choice.rank_note ? ` — ${choice.rank_note}` : ''}`)),
     others: others.map(choice => shape(choice, `${choiceLabel(choice)}${choice.replaces ? ` — ${choice.replaces.text}` : ''}`)),
     corrects: main?.corrects ? `COL ${main.corrects}.` : '',

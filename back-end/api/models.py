@@ -1387,12 +1387,12 @@ class Table(models.Model):
         return labels
 
     def save(self, *args, **kwargs):
-        from api.dwc_dp_specs import RESERVED_TABLE_NAMES
+        from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
         previous_title = None
         if self.pk:
             previous_title = type(self).objects.filter(pk=self.pk).values_list("title", flat=True).first()
-        is_authoritative = self.title in RESERVED_TABLE_NAMES or previous_title in RESERVED_TABLE_NAMES
+        is_authoritative = self.title in PACKAGE_TABLE_NAMES or previous_title in PACKAGE_TABLE_NAMES
 
         if 'df' not in self.get_deferred_fields() and self.df is not None:
             self.row_count = int(len(self.df.index))
@@ -1751,9 +1751,9 @@ class Table(models.Model):
 
 @receiver(post_delete, sender=Table)
 def invalidate_publication_artifacts_after_table_delete(sender, instance, **kwargs):
-    from api.dwc_dp_specs import RESERVED_TABLE_NAMES
+    from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
-    if instance.title in RESERVED_TABLE_NAMES:
+    if instance.title in PACKAGE_TABLE_NAMES:
         Dataset.invalidate_publication_artifacts_for(instance.dataset_id)
     elif not getattr(instance, "_preserve_dwca_artifacts_on_delete", False):
         # The uploaded archive is immutable. Quality-gate cleanup may delete
@@ -1861,10 +1861,10 @@ class Agent(models.Model):
         }
         snapshot_table_ids = {table.id for table in tables}
         if self.task.name in package_focused_tasks:
-            from api.dwc_dp_specs import RESERVED_TABLE_NAMES
+            from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
             snapshot_table_ids = {
-                table.id for table in tables if table.title in RESERVED_TABLE_NAMES
+                table.id for table in tables if table.title in PACKAGE_TABLE_NAMES
             }
         include_source_manifests = self.task.name in self.SOURCE_MANIFEST_TASKS
         source_manifest_covered_table_ids = set()
@@ -2011,21 +2011,21 @@ class Agent(models.Model):
         return [message.openai_obj or {} for message in self.message_set.all()]
 
     def schema_ledger_entries(self, history_objs=None):
-        from api.dwc_dp_specs import RESERVED_TABLE_NAMES
         from api.schema_ledger import schema_lookups
+        from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
         objs = history_objs if history_objs is not None else self._history_objs()
-        return schema_lookups(objs, RESERVED_TABLE_NAMES)
+        return schema_lookups(objs, PACKAGE_TABLE_NAMES)
 
     def lookup_ledger_text(self):
         """Recover looked-up terms and schemas after tool-history compaction."""
-        from api.dwc_dp_specs import get_table_spec
         from api.schema_ledger import dwc_lookups, render_dwc_ledger, render_schema_manifests
+        from api.taxonomy_resources import package_table_spec
 
         objs = self._history_objs()
         dwc_reference = agent_tools.DwcTermReference()
         sections = [
-            render_schema_manifests(self.schema_ledger_entries(objs), get_table_spec),
+            render_schema_manifests(self.schema_ledger_entries(objs), package_table_spec),
             render_dwc_ledger(dwc_lookups(objs, dwc_reference), dwc_reference),
         ]
         sections = [section for section in sections if section]

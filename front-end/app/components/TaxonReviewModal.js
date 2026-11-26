@@ -94,7 +94,7 @@ export default function TaxonReviewModal({ datasetId, scope, show, onClose, onDo
           <div className="modal-header">
             <div>
               <h2 className="modal-title fs-5" id={`taxon-review-title-${datasetId}`}>Review taxon names</h2>
-              <p className="small text-muted mb-0 mt-1">Names checked with Catalogue of Life{review?.checklist ? ` (${review.checklist})` : ''}. A match suggests a name; your original text stays in verbatimIdentification.</p>
+              <p className="small text-muted mb-0 mt-1">Names checked with Catalogue of Life{review?.checklist ? ` (${review.checklist})` : ''}. A match suggests a name; your original text stays in {review?.verbatim_column || 'verbatimIdentification'}.</p>
             </div>
             <button type="button" className="btn-close" aria-label="Close" onClick={onClose} />
           </div>

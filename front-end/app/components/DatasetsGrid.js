@@ -52,6 +52,7 @@ export default function DatasetsGrid({ onOpenDataset, onNewDataset, onConvertArc
       ['occurrence', 'occurrence'],
       ['event', 'event'],
       ['material', 'material'],
+      ['taxonomy-name-usage', 'taxon name'],
     ]
       .filter(([resource]) => resources[resource] !== undefined)
       .map(([resource, label]) => pluralize(resources[resource], label))

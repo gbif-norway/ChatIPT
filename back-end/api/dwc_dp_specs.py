@@ -273,8 +273,10 @@ _join_field_names: set[str] | None = None
 def explorer_join_field_names() -> set[str]:
     global _join_field_names
     if _join_field_names is None:
+        from api.taxonomy_resources import TAXONOMY_TABLE_SPECS
+
         names = set(TAXONOMY_JOIN_FIELDS)
-        for spec in TABLE_SPECS.values():
+        for spec in [*TABLE_SPECS.values(), *TAXONOMY_TABLE_SPECS.values()]:
             for relationship in [*spec.foreign_keys, *spec.weak_foreign_keys]:
                 names.update(_as_field_list(relationship.get("fields")))
                 names.update(_as_field_list((relationship.get("reference") or {}).get("fields")))
@@ -499,10 +501,12 @@ def _edges_with_coverage(dataset: Any, pending: list) -> list[Dict[str, Any]]:
 
 
 def build_dwc_dp_explorer_model(dataset: Any) -> Dict[str, Any]:
-    """Build the explorer model for standard and converted taxonomy resources."""
+    """Build the explorer model for standard tables, ChatIPT taxonomy resources and converted taxonomy tables."""
+    from api.taxonomy_resources import PACKAGE_TABLE_NAMES, TAXONOMY_PACKAGE_TYPE, TAXONOMY_TABLE_NAMES, package_table_spec
+
     resource_tables = {
         table["title"]: table
-        for table in dataset.table_set.filter(title__in=RESERVED_TABLE_NAMES)
+        for table in dataset.table_set.filter(title__in=PACKAGE_TABLE_NAMES)
         .order_by("title", "id")
         .values("id", "title", "row_count", "columns", "updated_at")
     }
@@ -518,7 +522,7 @@ def build_dwc_dp_explorer_model(dataset: Any) -> Dict[str, Any]:
         pending.append((edge, source_table, source_fields, target_table, target_fields))
 
     for name, table in resource_tables.items():
-        spec = TABLE_SPECS[name]
+        spec = package_table_spec(name)
         available_fields = set(table["columns"])
         fields = []
         for field_name in table["columns"]:
@@ -552,7 +556,7 @@ def build_dwc_dp_explorer_model(dataset: Any) -> Dict[str, Any]:
         )
 
     for source_name, source_table in resource_tables.items():
-        spec = TABLE_SPECS[source_name]
+        spec = package_table_spec(source_name)
         relationships = [
             ("foreign", relationship)
             for relationship in spec.foreign_keys
@@ -643,7 +647,10 @@ def build_dwc_dp_explorer_model(dataset: Any) -> Dict[str, Any]:
     edges.extend(_edges_with_coverage(dataset, pending))
     return {
         "schema": dwc_dp_schema_snapshot(),
-        "packageType": "taxonomy-data-package" if conversion and conversion.report.get("output_format") == "taxonomy-data-package" else "dwc-dp",
+        "packageType": TAXONOMY_PACKAGE_TYPE if (
+            (conversion and conversion.report.get("output_format") == TAXONOMY_PACKAGE_TYPE)
+            or (resource_tables and set(resource_tables) <= TAXONOMY_TABLE_NAMES)
+        ) else "dwc-dp",
         "nodes": nodes,
         "edges": edges,
     }
@@ -892,6 +899,9 @@ def _unlinked_shared_rows(
 
 
 def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str, Any]:
+    """Validate package tables: reserved DwC-DP tables and ChatIPT taxonomy resources (taxonomy_resources.py)."""
+    from api.taxonomy_resources import TAXONOMY_TABLE_NAMES as taxonomy_names, package_table_spec
+
     errors: list[str] = []
     warnings: list[str] = []
     normalized_resources: Dict[str, pd.DataFrame] = {}
@@ -904,8 +914,10 @@ def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str
         name = normalize_resource_name(raw_name_text)
         if name != raw_name_text:
             warnings.append(f"Resource '{raw_name_text}' will be normalized to '{name}'.")
-        if name not in RESERVED_TABLE_NAMES:
-            errors.append(f"Resource '{raw_name_text}' is not a reserved DwC-DP table name.")
+        if name not in RESERVED_TABLE_NAMES and name not in taxonomy_names:
+            errors.append(
+                f"Resource '{raw_name_text}' is not a reserved DwC-DP table name or a ChatIPT taxonomy resource."
+            )
             continue
         if name in normalized_resources:
             errors.append(f"Resource '{name}' is duplicated.")
@@ -919,7 +931,7 @@ def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str
 
     valid_columns_by_resource: Dict[str, set[str]] = {}
     for name, df in normalized_resources.items():
-        spec = get_table_spec(name)
+        spec = package_table_spec(name)
         raw_columns = list(df.columns)
         string_columns = [column for column in raw_columns if isinstance(column, str)]
         invalid_type_columns = [column for column in raw_columns if not isinstance(column, str)]
@@ -964,6 +976,20 @@ def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str
                 continue
             _validate_field_values(name, field, df[field_name], errors)
 
+        if name in taxonomy_names:
+            # Key comparisons below ignore surrounding spaces but the CSV keeps them, which would
+            # break the serialized links.
+            for key_field in (field for field in spec.fields if field.endswith(("_pk", "_fk"))):
+                if key_field not in valid_columns:
+                    continue
+                text = df[key_field].astype("string")
+                padded = (text.notna() & (text != text.str.strip())).fillna(False).astype(bool)
+                if padded.any():
+                    errors.append(
+                        f"Resource '{name}' field '{key_field}' has values with surrounding spaces: "
+                        f"{_value_preview(df[key_field], padded)}. Keys must match exactly."
+                    )
+
         weak_primary_key = spec.weak_primary_key
         if weak_primary_key and all(field in valid_columns for field in weak_primary_key):
             populated_keys: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
@@ -995,7 +1021,7 @@ def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str
                 )
 
     for name, df in normalized_resources.items():
-        spec = get_table_spec(name)
+        spec = package_table_spec(name)
         columns = valid_columns_by_resource[name]
         for foreign_key in spec.foreign_keys:
             source_fields = _as_field_list(foreign_key.get("fields"))
@@ -1038,9 +1064,11 @@ def validate_dwc_dp_resources(resources: Mapping[str, pd.DataFrame]) -> Dict[str
                 )
 
     errors.extend(utf8_serialization_errors(normalized_resources))
-    warnings.extend(_unlinked_shared_rows(normalized_resources, valid_columns_by_resource))
-    warnings.extend(validate_publication_safety(normalized_resources))
-    warnings.extend(semantic_dwc_dp_warnings(normalized_resources))
+    # The remaining checks know the DwC-DP tables only.
+    canonical = {name: df for name, df in normalized_resources.items() if name in RESERVED_TABLE_NAMES}
+    warnings.extend(_unlinked_shared_rows(canonical, valid_columns_by_resource))
+    warnings.extend(validate_publication_safety(canonical))
+    warnings.extend(semantic_dwc_dp_warnings(canonical))
 
     return {
         "valid": not errors,
@@ -1258,6 +1286,28 @@ def validate_datapackage_descriptor(descriptor: Mapping[str, Any], *, allow_gene
     return errors
 
 
+def _split_taxonomy_resources(
+    resources: Mapping[str, pd.DataFrame],
+    additional_tables: Mapping[str, Mapping[str, Any]] | None,
+) -> tuple[Dict[str, pd.DataFrame], Dict[str, Mapping[str, Any]]]:
+    """Move ChatIPT taxonomy resources out of `resources` into additional tables with their schemas."""
+    from api.taxonomy_resources import TAXONOMY_TABLE_NAMES, additional_table
+
+    canonical: Dict[str, pd.DataFrame] = {}
+    taxonomy: Dict[str, pd.DataFrame] = {}
+    for raw_name, df in resources.items():
+        name = normalize_resource_name(raw_name)
+        if name in TAXONOMY_TABLE_NAMES:
+            taxonomy[name] = df
+        else:
+            canonical[raw_name] = df
+    tables: Dict[str, Mapping[str, Any]] = dict(additional_tables or {})
+    present = {name: list(df.columns) for name, df in taxonomy.items()}
+    for name, df in taxonomy.items():
+        tables[name] = additional_table(name, df, present)
+    return canonical, tables
+
+
 def build_datapackage_descriptor(
     resources: Mapping[str, pd.DataFrame],
     dataset_id: str | None = None,
@@ -1267,8 +1317,12 @@ def build_datapackage_descriptor(
     additional_tables: Mapping[str, Mapping[str, Any]] | None = None,
     descriptor_metadata: Mapping[str, Any] | None = None,
 ) -> Dict[str, Any]:
-    additional_tables = additional_tables or {}
-    validation = validate_dwc_dp_resources(resources) if resources or not additional_tables else {'valid': True}
+    package_tables = dict(resources)
+    resources, additional_tables = _split_taxonomy_resources(resources, additional_tables)
+    # ChatIPT taxonomy resources are validated against their registered schemas with the DwC-DP
+    # tables, before they become additional tables; other additional tables carry their own schemas.
+    validation = (validate_dwc_dp_resources(package_tables) if package_tables or not additional_tables
+                  else {'valid': True})
     if not validation["valid"]:
         raise ValueError("DwC-DP validation failed: " + "; ".join(validation["errors"]))
 
@@ -1533,10 +1587,15 @@ def validate_dwc_dp_archive(
                             f"expected {len(expected_df)}."
                         )
 
+            from api.taxonomy_resources import TAXONOMY_TABLE_NAMES
+
             canonical = {name: df for name, df in serialized_resources.items() if name in RESERVED_TABLE_NAMES}
             if not canonical and descriptor.get('profile') == DWC_DP_PROFILE_URL:
                 errors.append('A package with only additional tables must use the generic Data Package profile, not the DwC-DP profile.')
-            serialized_validation = validate_dwc_dp_resources(canonical) if canonical or not serialized_resources else {'errors': [], 'warnings': []}
+            # ChatIPT taxonomy resources are checked against their registered schemas, not only their descriptor.
+            registered = {name: df for name, df in serialized_resources.items()
+                          if name in RESERVED_TABLE_NAMES or name in TAXONOMY_TABLE_NAMES}
+            serialized_validation = validate_dwc_dp_resources(registered) if registered or not serialized_resources else {'errors': [], 'warnings': []}
             errors.extend(serialized_validation["errors"])
             warnings.extend(serialized_validation["warnings"])
             # Row-level Frictionless errors would mostly repeat the checks above, so
@@ -1582,6 +1641,7 @@ def create_dwc_dp_archive(
         additional_tables=additional_tables,
         descriptor_metadata=descriptor_metadata,
     )
+    resources, additional_tables = _split_taxonomy_resources(resources, additional_tables)
 
     with tempfile.TemporaryDirectory() as temp_dir:
         package_root = Path(temp_dir) / "package"

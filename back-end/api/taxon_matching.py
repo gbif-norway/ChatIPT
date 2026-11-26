@@ -1249,11 +1249,11 @@ def row_fields(row):
 
 
 def _schema_fields(source_table):
-    """The columns a DwC-DP resource may hold; None for a working table, which may hold any Darwin Core term."""
-    from api.dwc_dp_specs import get_table_spec
+    """The columns a package table may hold; None for a working table, which may hold any Darwin Core term."""
+    from api.taxonomy_resources import package_table_spec
 
     try:
-        return set(get_table_spec(source_table).fields)
+        return set(package_table_spec(source_table).fields)
     except KeyError:
         return None
 
@@ -1295,30 +1295,51 @@ def _same_cell(current, new):
     return current == new
 
 
+def review_id_field(fields):
+    """Where a reviewed COL link goes in a package table with these fields, or None.
+
+    A checklist name usage (taxonomy-name-usage) keeps its own identifier in taxonID, which also becomes the
+    archive join key, so the link to the matching COL taxon goes to taxonConceptID. Other package tables
+    take it in taxonID where their schema has one. Working tables (fields None) get no link.
+    """
+    from api.taxonomy_resources import NAME_USAGE_PK
+
+    if fields is None:
+        return None
+    if NAME_USAGE_PK in fields:
+        return 'taxonConceptID'
+    return 'taxonID' if 'taxonID' in fields else None
+
+
 def _review_row_keys(df, spec):
-    if spec and 'taxonID' in spec.fields and len(spec.primary_key) == 1 and spec.primary_key[0] in df:
+    if spec and review_id_field(set(spec.fields)) and len(spec.primary_key) == 1 and spec.primary_key[0] in df:
         return df[spec.primary_key[0]].astype('string').fillna('').str.strip()
     return None
 
 
 def review_source_frame(table):
-    """Exclude IDs previously filled by the review from evidence for a new match."""
-    from api.dwc_dp_specs import get_table_spec, normalize_resource_name
+    """The table as evidence for a new match: IDs the review filled earlier are not source evidence, and a
+    checklist's own taxonID is a local identifier, never a hint for Catalogue of Life."""
+    from api.dwc_dp_specs import normalize_resource_name
+    from api.taxonomy_resources import package_table_spec
 
     df = table.df
-    if not table.reviewed_taxon_ids or 'taxonID' not in df:
-        return df
     try:
-        spec = get_table_spec(normalize_resource_name(table.title))
+        spec = package_table_spec(normalize_resource_name(table.title))
     except KeyError:
+        return df
+    id_field = review_id_field(set(spec.fields))
+    if id_field == 'taxonConceptID' and 'taxonID' in df:
+        df = df.drop(columns=['taxonID'])
+    if not table.reviewed_taxon_ids or id_field not in df:
         return df
     row_ids = _review_row_keys(df, spec)
     if row_ids is None:
         return df
     result = df.copy()
-    result['taxonID'] = [
+    result[id_field] = [
         None if key and _same_cell(value, table.reviewed_taxon_ids.get(key)) else value
-        for key, value in zip(row_ids, df['taxonID'])
+        for key, value in zip(row_ids, df[id_field])
     ]
     return result
 
@@ -1334,8 +1355,9 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
     """
     from django.utils import timezone
     from api import name_review, taxon_review
-    from api.dwc_dp_specs import get_table_spec, normalize_resource_name
+    from api.dwc_dp_specs import normalize_resource_name
     from api.models import Dataset, Table, TaxonNameMatch
+    from api.taxonomy_resources import package_table_spec, treated_as_synonyms
 
     Dataset.objects.select_for_update().only('id').get(pk=dataset.pk)
     table.refresh_from_db(from_queryset=Table.objects.select_for_update())
@@ -1346,7 +1368,7 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
     df = table.df.copy()
     keys = _row_keys(df, verbatim_column, context_column)
     try:
-        spec = get_table_spec(source_table)
+        spec = package_table_spec(source_table)
         schema_fields = set(spec.fields)
     except KeyError:
         spec = None
@@ -1359,8 +1381,11 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
         row_ids = row_keys.mask(row_keys.duplicated(keep=False), '').tolist()
         current_keys = set(row_keys)
         generated_ids = {key: value for key, value in generated_ids.items() if key in current_keys}
-    taxon_ids = df['taxonID'].astype(object).tolist() if 'taxonID' in df else [None] * len(df)
+    id_field = review_id_field(schema_fields) or 'taxonID'
+    taxon_ids = df[id_field].astype(object).tolist() if id_field in df else [None] * len(df)
     taxon_ids_changed = False
+    # A checklist's synonym is its own name usage: it gets no link to the COL taxon of that name.
+    no_link = treated_as_synonyms(df) if id_field == 'taxonConceptID' else [False] * len(df)
 
     def writable(column):
         return column in df.columns or schema_fields is None or column in schema_fields
@@ -1372,7 +1397,8 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
 
     written = {"rows_updated": 0, "labels_applied": 0, "pending_labels": 0, "pending_rows": 0,
                "kept_labels": 0, "unmatched_labels": 0, "skipped_columns": set(), "qualifiers_not_written": 0,
-               "taxon_ids_written": 0, "taxon_ids_cleared": 0}
+               "taxon_ids_written": 0, "taxon_ids_cleared": 0, "synonym_rows_without_link": 0,
+               "id_field": id_field, "verbatim_column": verbatim_column}
     rows = {
         (row.verbatim_label, row.context_key): row
         for row in _scope(dataset, source_table, context_column).filter(record_count__gt=0)
@@ -1391,9 +1417,11 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
         written["kept_labels" if row.decision == TaxonNameMatch.Decision.KEEP_ORIGINAL else "labels_applied"] += 1
         source, decision = taxon_review.record(row), taxon_review.effective_snapshot(row)
         outcomes = name_review.decision_fields(source, decision, schema_fields)
-        outcomes.pop('taxonID', None)
+        outcomes.pop(id_field, None)
         if schema_fields is not None:
             excluded = set(name_review.decision_fields(source, decision)) - set(outcomes)
+            if id_field == 'taxonConceptID':
+                excluded -= set(CLASSIFICATION_RANKS)  # left to the checklist's own hierarchy, not missing columns
             if 'taxonFormula' in outcomes:
                 excluded.discard('identificationQualifier')
             written['skipped_columns'].update(excluded)
@@ -1440,6 +1468,9 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
                     qualifier = record['taxonFormula']
                 new = (name_review.reviewed_taxon_id(source, decision, qualifier)
                        if _same_cell(record.get('scientificName'), decision.get('scientificName')) else None)
+                if new and no_link[position]:
+                    new = None
+                    written["synonym_rows_without_link"] += 1
                 if new:
                     generated_ids[row_id] = new
                     written["taxon_ids_written"] += 1
@@ -1463,7 +1494,7 @@ def apply_decisions(dataset, table, verbatim_column, context_column=None):
 
     if applied or taxon_ids_changed:
         if taxon_ids_changed:
-            df['taxonID'] = taxon_ids
+            df[id_field] = taxon_ids
         table.df = df
         table.reviewed_taxon_ids = generated_ids
         table.save(update_fields=['df', 'reviewed_taxon_ids'])
@@ -1530,7 +1561,11 @@ def describe_apply_result(result, table):
         "split into name and authorship where the GBIF name parser could do so exactly.",
     ]
     if result.get("taxon_ids_written"):
-        lines.append(f"{result['taxon_ids_written']:,} rows have reviewed Catalogue of Life links in taxonID.")
+        lines.append(f"{result['taxon_ids_written']:,} rows have reviewed Catalogue of Life links in "
+                     f"{result.get('id_field') or 'taxonID'}.")
+    if result.get("synonym_rows_without_link"):
+        lines.append(f"{result['synonym_rows_without_link']:,} rows the checklist treats as synonyms keep their "
+                     "name without a Catalogue of Life link.")
     if result.get("taxon_ids_cleared"):
         lines.append(f"Removed {result['taxon_ids_cleared']:,} earlier review links without a current decision.")
     if result["pending_labels"]:
@@ -1546,8 +1581,11 @@ def describe_apply_result(result, table):
     if result["qualifiers_not_written"]:
         lines.append(
             f"{result['qualifiers_not_written']} labels have an identification qualifier (e.g. sp., cf.) "
-            "that this table cannot hold; it remains in the verbatim identification."
+            f"that this table cannot hold; it remains in {result.get('verbatim_column') or 'the verbatim identification'}."
         )
+    if result.get("id_field") == "taxonConceptID":
+        lines.append("Catalogue of Life's higher classification was not written: the checklist's own parent links "
+                     "decide its hierarchy.")
     ranks = [column for column in result["skipped_columns"] if column in CLASSIFICATION_RANKS]
     others = [
         column for column in result["skipped_columns"]

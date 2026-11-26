@@ -61,6 +61,15 @@ from api.dwc_dp_specs import (
     normalize_resource_name,
     validate_dwc_dp_resources,
 )
+from api.taxonomy_resources import (
+    PACKAGE_TABLE_NAMES,
+    TAXONOMY_TABLE_NAMES,
+    TaxonomyProjectionError,
+    package_table_spec,
+    schema_digest as taxonomy_schema_digest,
+    taxon_archive,
+)
+from api import taxonomy_resources
 
 
 _ISO_YEAR_RE = re.compile(r"^\d{4}$")
@@ -586,7 +595,7 @@ class GetDwcDpTableInfo(OpenAIBaseModel):
     """
     Retrieve Darwin Core Data Package table schema information from vendored DwC-DP schemas.
 
-    Call without parameters to list reserved DwC-DP table names.
+    Call without parameters to list reserved DwC-DP table names and ChatIPT taxonomy resources.
     Provide `table_name` to get the table's keys, relationships and its complete field list in compact form
     (name, type, required/unique, numeric bounds). Set include_fields=false for keys and relationships only.
     Pass `field_details` with specific field names to get their full definitions, guidance and examples.
@@ -596,7 +605,10 @@ class GetDwcDpTableInfo(OpenAIBaseModel):
 
     table_name: Optional[str] = Field(
         default=None,
-        description="Reserved DwC-DP table name, e.g. occurrence, event, material, nucleotide-analysis, organism-interaction.",
+        description=(
+            "Reserved DwC-DP table name, e.g. occurrence, event, material, nucleotide-analysis, "
+            "organism-interaction, or a ChatIPT taxonomy resource such as taxonomy-name-usage."
+        ),
     )
     include_fields: bool = Field(default=True)
     field_details: Optional[List[str]] = Field(
@@ -612,13 +624,17 @@ class GetDwcDpTableInfo(OpenAIBaseModel):
                 "DwC-DP reserved table names:",
                 ", ".join(sorted(DWC_DP_TABLE_NAMES)),
                 "",
+                "ChatIPT taxonomy resources (DwC-DP has no table for taxa or name usages; these carry "
+                "Darwin Core Taxon and GBIF Taxon extension terms in the same package):",
+                ", ".join(sorted(TAXONOMY_TABLE_NAMES)),
+                "",
                 "Call with `table_name` to get schema details. Use exact hyphenated names.",
             ]
             return "\n".join(grouped)
 
         table_name = normalize_resource_name(self.table_name)
         try:
-            spec = get_table_spec(table_name)
+            spec = package_table_spec(table_name)
         except KeyError as exc:
             return str(exc)
 
@@ -702,7 +718,7 @@ def source_coverage_report(dataset):
     destinations = {}
     for table in tables:
         resource_name = normalize_resource_name(table.title)
-        if resource_name in DWC_DP_TABLE_NAMES and table.df is not None:
+        if resource_name in PACKAGE_TABLE_NAMES and table.df is not None:
             destinations[resource_name] = table.df
     if not destinations:
         return (
@@ -734,7 +750,7 @@ def source_coverage_report(dataset):
             sources.append((label, Table.make_columns_unique(df.copy())))
 
     for table in tables:
-        if normalize_resource_name(table.title) in DWC_DP_TABLE_NAMES or table.df is None:
+        if normalize_resource_name(table.title) in PACKAGE_TABLE_NAMES or table.df is None:
             continue
         if Table.calculate_content_fingerprint(table.df) in upload_fingerprints:
             continue  # identical to an upload that is already checked
@@ -787,7 +803,10 @@ class SetWorkingPlan(OpenAIBaseModel):
 
 class DwcDpResourceTable(BaseModel):
     table_id: PositiveInt = Field(..., description="ChatIPT Table ID.")
-    resource_name: str = Field(..., description="Reserved DwC-DP table name, e.g. occurrence, event, material.")
+    resource_name: str = Field(
+        ...,
+        description="Reserved DwC-DP table name, e.g. occurrence, event, material, or a ChatIPT taxonomy resource.",
+    )
 
 
 def _dwc_dp_resource_selection(dataset, resource_tables: Optional[List[DwcDpResourceTable]]):
@@ -819,7 +838,7 @@ def _dwc_dp_resource_selection(dataset, resource_tables: Optional[List[DwcDpReso
     else:
         for table in tables_by_id.values():
             resource_name = normalize_resource_name(table.title)
-            if resource_name in DWC_DP_TABLE_NAMES:
+            if resource_name in PACKAGE_TABLE_NAMES:
                 add(resource_name, table)
 
     return selection, errors
@@ -838,7 +857,7 @@ def _dwc_dp_resources_from_mapping(dataset, resource_tables: Optional[List[DwcDp
 # across every dataset on the next deploy -- even ones whose tables never changed.
 # Without this, a validator bug fix or schema tightening would silently leave old
 # "valid" results trusted forever.
-_FINGERPRINT_CACHE_VERSION = 3
+_FINGERPRINT_CACHE_VERSION = 4
 
 
 def _dwc_dp_resource_fingerprint(dataset, resource_tables: Optional[List[DwcDpResourceTable]]) -> Optional[str]:
@@ -863,6 +882,7 @@ def _dwc_dp_resource_fingerprint(dataset, resource_tables: Optional[List[DwcDpRe
         return None
     parts = [
         f"schema_version:{DWC_DP_SCHEMA_VERSION}",
+        f"taxonomy_schema:{taxonomy_schema_digest()}",
         f"cache_version:{_FINGERPRINT_CACHE_VERSION}",
         *(
             f"{resource_name}:{table.id}:{table.row_count}:{table.updated_at.isoformat()}:{','.join(table.columns or [])}"
@@ -955,9 +975,9 @@ def current_dwc_dp_validation(dataset):
 
 
 def _remove_empty_dwc_dp_resources(dataset) -> list[str]:
-    """Remove reserved package tables that contain no records."""
+    """Remove package tables that contain no records."""
     removed = []
-    for table in dataset.table_set.filter(title__in=DWC_DP_TABLE_NAMES).order_by("id"):
+    for table in dataset.table_set.filter(title__in=PACKAGE_TABLE_NAMES).order_by("id"):
         if table.df.empty:
             removed.append(table.title)
             table.delete()
@@ -966,7 +986,7 @@ def _remove_empty_dwc_dp_resources(dataset) -> list[str]:
 
 def _remove_final_staging_tables(dataset) -> list[str]:
     """Remove non-package source and working tables after final validation."""
-    staging_tables = list(dataset.table_set.exclude(title__in=DWC_DP_TABLE_NAMES))
+    staging_tables = list(dataset.table_set.exclude(title__in=PACKAGE_TABLE_NAMES))
     removed = [table.title for table in staging_tables]
     for table in staging_tables:
         table._preserve_dwca_artifacts_on_delete = True
@@ -992,7 +1012,8 @@ def _tree_additional_files(dataset) -> list[tuple[str, bytes]]:
 class ValidateDwcDp(OpenAIBaseModel):
     """
     Validate selected ChatIPT tables as Darwin Core Data Package resources.
-    If `resource_tables` is omitted, tables with titles matching reserved DwC-DP names are used.
+    If `resource_tables` is omitted, tables titled with reserved DwC-DP names or ChatIPT taxonomy
+    resource names are used.
     """
 
     agent_id: PositiveInt = Field(...)
@@ -1046,7 +1067,9 @@ class ValidateDwcDp(OpenAIBaseModel):
 class ExportDwcDp(OpenAIBaseModel):
     """
     Validate, package, and upload a Darwin Core Data Package.
-    If `resource_tables` is omitted, tables with titles matching reserved DwC-DP names are used.
+    If `resource_tables` is omitted, tables titled with reserved DwC-DP names or ChatIPT taxonomy
+    resource names are used. A package holding only taxonomy resources is exported as a taxonomy
+    data package (generic Data Package profile).
     """
 
     agent_id: PositiveInt = Field(...)
@@ -2592,6 +2615,45 @@ def _taxon_match_line(row):
     return line
 
 
+def _taxonomy_review_error(table):
+    """Among the taxonomy resources only the name usages are reviewed; their names are the checklist's names."""
+    name = normalize_resource_name(table.title)
+    if name in TAXONOMY_TABLE_NAMES and name != taxonomy_resources.NAME_USAGE:
+        return (
+            f"ERROR: name review covers {taxonomy_resources.NAME_USAGE} only, not {name}. Review the checklist's "
+            f"names on {taxonomy_resources.NAME_USAGE}."
+        )
+    return None
+
+
+def _prepare_name_usage_labels(table, verbatim_column):
+    """Keep every checklist name as the source wrote it before the review can change scientificName.
+
+    Returns an error, or a note on the original names copied into verbatimScientificName. Existing values are
+    never overwritten.
+    """
+    verbatim = taxonomy_resources.VERBATIM_NAME
+    if normalize_resource_name(table.title) != taxonomy_resources.NAME_USAGE:
+        return None, ""
+    if verbatim_column != verbatim:
+        return (f"ERROR: match {taxonomy_resources.NAME_USAGE} on verbatim_column `{verbatim}`, which keeps each "
+                "name as the source wrote it. ChatIPT copies scientificName into it where it is blank."), ""
+    df = table.df
+    if "scientificName" not in df:
+        return f"ERROR: {taxonomy_resources.NAME_USAGE} has no scientificName column.", ""
+    names = df["scientificName"]
+    current = df[verbatim] if verbatim in df else pd.Series([None] * len(df), index=df.index, dtype=object)
+    blank = current.isna() | (current.astype("string").fillna("").str.strip() == "")
+    fill = blank & names.notna() & (names.astype("string").fillna("").str.strip() != "")
+    if not fill.any():
+        return None, ""
+    df = df.copy()
+    df[verbatim] = current.astype(object).where(~fill, names)
+    table.df = df
+    table.save()
+    return None, f"Copied {int(fill.sum()):,} original names from scientificName into {verbatim}."
+
+
 class MatchTaxonNames(OpenAIBaseModel):
     """
     Match every distinct taxon label in a table against Catalogue of Life XR, the taxonomy GBIF.org
@@ -2644,6 +2706,11 @@ class MatchTaxonNames(OpenAIBaseModel):
             table = Table.objects.get(id=self.table_id, dataset=agent.dataset)
         except Table.DoesNotExist:
             return f"ERROR: table {self.table_id} does not belong to this dataset."
+        if _taxonomy_review_error(table):
+            return _taxonomy_review_error(table)
+        error, copied_note = _prepare_name_usage_labels(table, self.verbatim_column)
+        if error:
+            return error
         overrides = {
             (" ".join(item.verbatim_label.split()), item.context_key): {
                 "query": item.query(), "note": item.note,
@@ -2689,6 +2756,8 @@ class MatchTaxonNames(OpenAIBaseModel):
                 f"PARTIAL: {unfinished} labels were not fully matched within this call's time budget. "
                 "Call MatchTaxonNames again (without repeating interpretations) before RequestTaxonReview."
             )
+        if copied_note:
+            lines.append(copied_note)
         if unknown:
             lines.append("Interpretations ignored because the label is not in the table: " + ", ".join(unknown))
         open_rows = [
@@ -2742,8 +2811,11 @@ class RequestTaxonReview(OpenAIBaseModel):
         agent = Agent.objects.get(id=self.agent_id)
         if agent.completed_at:
             return "Error: This task is already complete."
-        if not Table.objects.filter(id=self.table_id, dataset=agent.dataset).exists():
+        table = Table.objects.defer("df").filter(id=self.table_id, dataset=agent.dataset).first()
+        if table is None:
             return f"ERROR: table {self.table_id} does not belong to this dataset."
+        if _taxonomy_review_error(table):
+            return _taxonomy_review_error(table)
         if agent.open_taxon_review and agent.open_taxon_review != self.scope():
             # Replacing it would drop the user's open review without applying it.
             return taxon_matching.open_review_error(agent, "request a review of another table or context column")
@@ -2771,8 +2843,8 @@ class ApplyTaxonDecisions(OpenAIBaseModel):
     """
     Write the user's reviewed taxon names onto a table: scientificName, scientificNameAuthorship,
     taxonRank and, where the table has columns for them, higher classification and
-    identificationQualifier. Where the table supports taxonID, include reviewed Catalogue of Life
-    concept links. Names still pending review stay as they are. Clear generated
+    identificationQualifier. Where the table supports it, include reviewed Catalogue of Life concept
+    links (taxonID; taxonConceptID in taxonomy-name-usage, whose taxonID is the checklist's own). Names still pending review stay as they are. Clear generated
     links whose choices are no longer confirmed. verbatimIdentification is never modified.
     ChatIPT already applies a review when the user finishes it. Use this only when that note says the
     names could not be applied, or to re-apply reviewed names after rebuilding the table.
@@ -2795,6 +2867,8 @@ class ApplyTaxonDecisions(OpenAIBaseModel):
             table = Table.objects.get(id=self.table_id, dataset=agent.dataset)
         except Table.DoesNotExist:
             return f"ERROR: table {self.table_id} does not belong to this dataset."
+        if _taxonomy_review_error(table):
+            return _taxonomy_review_error(table)
         try:
             result = taxon_matching.apply_decisions(
                 agent.dataset, table, self.verbatim_column, self.context_column,
@@ -2856,11 +2930,11 @@ class SetAgentTaskToComplete(OpenAIBaseModel):
             if (
                 agent.task
                 and task_name in self.TABLE_REQUIRED_TASK_NAMES
-                and not agent.dataset.table_set.filter(title__in=DWC_DP_TABLE_NAMES).exists()
+                and not agent.dataset.table_set.filter(title__in=PACKAGE_TABLE_NAMES).exists()
             ):
                 return (
                     f"Error: Cannot complete '{task_name}' without at least one non-empty "
-                    "DwC-DP resource table. If the upload is only documentation, such as a "
+                    "DwC-DP resource table or ChatIPT taxonomy resource. If the upload is only documentation, such as a "
                     "field inventory with no biodiversity records, do not create placeholder "
                     "rows or bypass validation. Keep this task open and use RequestUserInput "
                     "to ask for a file with actual record-level data when it is available."
@@ -2958,18 +3032,44 @@ class DwcaExtensionTable(OpenAIBaseModel):
             "as the DwC-A <coreid> and is not a mapped Darwin Core term."
         ),
     )
+    name_usage_columns: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Only with project_taxonomy_resources: other columns, such as relatedResourceID, whose "
+            "nameUsage_pk values ChatIPT replaces with archive taxonIDs; other values stay as written."
+        ),
+    )
 
 
 class UploadDwCA(OpenAIBaseModel):
     """
     Generates a Darwin Core Archive from the dataset and uploads it to object storage.
-    The caller must supply the core table ID and any extension table assignments.
+    The caller supplies the core table ID and any extension table assignments, or sets
+    `project_taxonomy_resources` with core_type taxon to have ChatIPT build the Taxon core and its
+    extensions from the taxonomy-* resources.
     Returns the publicly accessible DwCA URL.
     """
 
     agent_id: PositiveInt = Field(...)
-    core_table_id: PositiveInt = Field(..., description="Table ID to use as the DwC core.")
+    core_table_id: Optional[PositiveInt] = Field(default=None, description="Table ID to use as the DwC core.")
     core_type: DarwinCoreCoreType = Field(default=DarwinCoreCoreType.OCCURRENCE)
+    project_taxonomy_resources: bool = Field(
+        default=False,
+        description=(
+            "With core_type taxon: build the Taxon core from taxonomy-name-usage and one extension per "
+            "other taxonomy resource, with archive IDs and links resolved by ChatIPT. Omit core_table_id. "
+            "extension_tables may add prepared tables for other compatible extensions; their core_id_column "
+            "holds each row's nameUsage_pk, which ChatIPT replaces with the archive taxonID."
+        ),
+    )
+    omit_taxonomy_resources: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Only with project_taxonomy_resources: taxonomy extension resources to leave out of the "
+            "archive, for example to supply a richer extension for the same facts. Account for them in "
+            "the projection coverage."
+        ),
+    )
     extension_tables: Optional[List[DwcaExtensionTable]] = Field(
         default=None,
         description=(
@@ -2994,15 +3094,130 @@ class UploadDwCA(OpenAIBaseModel):
             f"Available tables:\n{available}"
         )
 
+    @staticmethod
+    def _tree_files(dataset):
+        from api.models import UserFile
+
+        files = []
+        for user_file in dataset.user_files.all():
+            if Path(user_file.filename).suffix.lower() not in UserFile.TREE_EXTENSIONS:
+                continue
+            try:
+                user_file.file.open('rb')
+                files.append((user_file.filename, user_file.file.read()))
+                user_file.file.close()
+            except Exception as e:
+                # Log error but continue processing other files
+                print(f"Warning: Failed to read tree file {user_file.filename}: {e}")
+        return files
+
+    def _upload(self, dataset, tables, core_df, extension_payload, additional_files):
+        from api.models import Dataset
+        from api.taxon_projection import reviewed_col_ids
+
+        dwca_url = upload_dwca(
+            core_df,
+            dataset.title or '',
+            dataset.description or '',
+            core_type=self.core_type,
+            extensions=extension_payload,
+            user=dataset.user,
+            eml_extra=dataset.eml,
+            additional_files=additional_files if additional_files else None,
+            dataset_id=dataset.id,
+            reviewed_taxon_ids=reviewed_col_ids(tables.values()),
+        )
+        core_choice_map = {
+            DarwinCoreCoreType.OCCURRENCE: Dataset.DWCCore.OCCURRENCE,
+            DarwinCoreCoreType.EVENT: Dataset.DWCCore.EVENT,
+            DarwinCoreCoreType.TAXON: Dataset.DWCCore.TAXONOMY,
+        }
+        dataset.dwc_core = core_choice_map.get(self.core_type, '')
+        dataset.dwca_url = dwca_url
+        dataset.dwca_validation = None
+        dataset.save(update_fields=["dwc_core", "dwca_url", "dwca_validation"])
+        return dwca_url
+
+    def _upload_taxonomy_projection(self, dataset, tables):
+        if self.core_type != DarwinCoreCoreType.TAXON:
+            return "Error: project_taxonomy_resources builds a Taxon core; set core_type to taxon."
+        if self.core_table_id is not None:
+            return (
+                "Error: with project_taxonomy_resources, ChatIPT builds the core from taxonomy-name-usage. "
+                "Omit core_table_id."
+            )
+        validation = current_dwc_dp_validation(dataset)
+        if not validation.get("valid"):
+            details = "; ".join((validation.get("errors") or [])[:5])
+            return f"Error: the package must validate before it is projected. Run ValidateDwcDp and resolve: {details}"
+        resources, _ = _dwc_dp_resources_from_mapping(dataset, None)
+        omit = {normalize_resource_name(name) for name in self.omit_taxonomy_resources or []}
+        unknown = sorted(omit - set(taxonomy_resources.EXTENSION_RESOURCES))
+        if unknown:
+            return (
+                f"Error: {', '.join(unknown)} cannot be omitted. Only taxonomy extension resources can: "
+                f"{', '.join(sorted(taxonomy_resources.EXTENSION_RESOURCES))}."
+            )
+        try:
+            archive = taxon_archive(resources, omit=omit)
+        except TaxonomyProjectionError as exc:
+            return f"Error: {exc}"
+        extensions = list(archive.extensions)
+        built = {EXTENSION_SCHEMAS[extension_type].row_type: "the taxonomy resources"
+                 for _, extension_type, _ in extensions}
+        added = []
+        for assignment in self.extension_tables or []:
+            table = tables.get(assignment.table_id)
+            if table is None:
+                return self._unknown_table_error([assignment.table_id], tables.values())
+            row_type = EXTENSION_SCHEMAS[assignment.extension_type].row_type
+            if row_type in built:
+                return (
+                    f"Error: the {EXTENSION_SCHEMAS[assignment.extension_type].title} extension already comes from "
+                    f"{built[row_type]}, and an archive holds one table per extension. Combine table "
+                    f"{assignment.table_id}'s rows with those."
+                )
+            df = table.df
+            columns = [column for column in df.columns if str(column).casefold() == assignment.core_id_column.casefold()]
+            if not columns:
+                return (
+                    f"Error: Extension table {assignment.table_id} has no column '{assignment.core_id_column}'. "
+                    "Available columns: " + ", ".join(map(str, df.columns))
+                )
+            try:
+                linked, notes = archive.link_extension(df, str(columns[0]), assignment.name_usage_columns or ())
+            except TaxonomyProjectionError as exc:
+                return f"Error: extension table {assignment.table_id}: {exc}"
+            built[row_type] = f"table {assignment.table_id}"
+            extensions.append((linked, assignment.extension_type, taxonomy_resources.CORE_ID_COLUMN))
+            added.append(f"{EXTENSION_SCHEMAS[assignment.extension_type].title} extension from table "
+                         f"{assignment.table_id}: {len(linked):,} rows.")
+            added.extend(notes)
+        dwca_url = self._upload(dataset, tables, archive.core, extensions, self._tree_files(dataset))
+        summary = "\n".join([taxonomy_resources.describe(archive), *added])
+        return f"DwCA successfully created and uploaded: {dwca_url}\n{summary}"
+
     def run(self):
-        from api.models import Agent, Dataset
-        from api.taxon_projection import fill_concept_ids, reviewed_col_ids
+        from api.models import Agent
+        from api.taxon_projection import fill_concept_ids
 
         try:
             agent = Agent.objects.get(id=self.agent_id)
             dataset = agent.dataset
             tables = {table.id: table for table in dataset.table_set.all()}
 
+            if self.project_taxonomy_resources:
+                return self._upload_taxonomy_projection(dataset, tables)
+            if self.core_table_id is None:
+                return (
+                    "Error: core_table_id is required unless project_taxonomy_resources is set "
+                    "with core_type taxon."
+                )
+            if self.omit_taxonomy_resources or any(a.name_usage_columns for a in self.extension_tables or []):
+                return (
+                    "Error: omit_taxonomy_resources and name_usage_columns apply only with "
+                    "project_taxonomy_resources."
+                )
             if self.core_table_id not in tables:
                 return self._unknown_table_error([self.core_table_id], tables.values())
 
@@ -3077,7 +3292,6 @@ class UploadDwCA(OpenAIBaseModel):
                     (extension_df, extension_type, str(matching_columns[0]))
                 )
 
-            # Process tree files if core type is OCCURRENCE or TAXON
             core_df = core_table.df.copy()
             additional_files = []
 
@@ -3124,56 +3338,11 @@ class UploadDwCA(OpenAIBaseModel):
                 dna_note = "\n" + dna_projection.describe(dna_report)
 
             if self.core_type in (DarwinCoreCoreType.OCCURRENCE, DarwinCoreCoreType.TAXON):
-                # Find tree files in user_files
-                from api.models import UserFile
-                # Get all user files and filter by extension since file_type is a property
-                all_user_files = dataset.user_files.all()
-                tree_user_files = [
-                    uf for uf in all_user_files 
-                    if Path(uf.filename).suffix.lower() in UserFile.TREE_EXTENSIONS
-                ]
-                
-                for user_file in tree_user_files:
-                    try:
-                        # Read the file content to include in archive
-                        user_file.file.open('rb')
-                        file_content = user_file.file.read()
-                        user_file.file.close()
-                        
-                        # Store file content for adding to archive
-                        additional_files.append((user_file.filename, file_content))
-                    
-                    except Exception as e:
-                        # Log error but continue processing other files
-                        print(f"Warning: Failed to read tree file {user_file.filename}: {e}")
-                        continue
-                
-                # NOTE: Tree-to-record matching is now handled by the "Phylogenetic tree linking" task.
-                # The agent writes dynamicProperties during that task, so we don't auto-match here.
-                # We only include tree files in the archive.
+                # Tree-to-record matching is handled by the "Phylogenetic tree linking" task;
+                # the archive only carries the tree files.
+                additional_files = self._tree_files(dataset)
 
-            dwca_url = upload_dwca(
-                core_df,
-                dataset.title or '',
-                dataset.description or '',
-                core_type=self.core_type,
-                extensions=extension_payload,
-                user=dataset.user,
-                eml_extra=dataset.eml,
-                additional_files=additional_files if additional_files else None,
-                dataset_id=dataset.id,
-                reviewed_taxon_ids=reviewed_col_ids(tables.values()),
-            )
-
-            core_choice_map = {
-                DarwinCoreCoreType.OCCURRENCE: Dataset.DWCCore.OCCURRENCE,
-                DarwinCoreCoreType.EVENT: Dataset.DWCCore.EVENT,
-                DarwinCoreCoreType.TAXON: Dataset.DWCCore.TAXONOMY,
-            }
-            dataset.dwc_core = core_choice_map.get(self.core_type, '')
-            dataset.dwca_url = dwca_url
-            dataset.dwca_validation = None
-            dataset.save(update_fields=["dwc_core", "dwca_url", "dwca_validation"])
+            dwca_url = self._upload(dataset, tables, core_df, extension_payload, additional_files)
             return f'DwCA successfully created and uploaded: {dwca_url}{dna_note}{concept_note}'
         except DwcaExtensionLinkError as e:
             assignments = self.extension_tables or []
@@ -3275,7 +3444,7 @@ def inspect_publication_artifacts(dataset):
     ]
     report["dwc_dp_tables"] = [
         {"name": table.title, "row_count": table.row_count}
-        for table in dataset.table_set.filter(title__in=DWC_DP_TABLE_NAMES)
+        for table in dataset.table_set.filter(title__in=PACKAGE_TABLE_NAMES)
     ]
     validation = dataset.dwca_validation or {}
     report["gbif_validation"] = {

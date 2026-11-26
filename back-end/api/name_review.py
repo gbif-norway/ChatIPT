@@ -803,6 +803,13 @@ def groups(state, classified=None):
     return output
 
 
+def requires_name(record):
+    """A checklist name usage is its name: it cannot be published without one."""
+    from api.taxonomy_resources import NAME_USAGE
+
+    return NAME_USAGE in (record.get('tables') or {})
+
+
 def build_decision(record, spec, state, by='user', group_kind=None):
     """Build a validated, self-contained snapshot for a user's or system's name choice."""
     if not isinstance(spec, dict):
@@ -828,6 +835,8 @@ def build_decision(record, spec, state, by='user', group_kind=None):
                 'scientificNameAuthorship': None, 'taxonRank': None, 'source': 'verbatim' if kind == 'keep' else 'none'}
     parsed, match = record.get('parsed') or {}, record.get('match') or {}
     if kind == 'empty':
+        if requires_name(record):
+            raise NameDecisionError('A checklist name must keep a scientific name. Keep it or type a correction.')
         snapshot['scientificName'] = ''
     elif kind == 'corrected':
         if by != 'user':
@@ -1009,20 +1018,23 @@ def decision_fields(record, decision, allowed=None, qualifier=_PREVIEW):
     """
     outcomes = written_fields(decision['decision'], decision, keeps_name=_keeps_name(record, decision),
                               label_authorship=_label_authorship(record))
+    id_field = taxon_matching.review_id_field(allowed)
     if decision['decision'] in {'col', 'alternative', 'stem'}:
-        for rank in taxon_matching.CLASSIFICATION_RANKS:
-            value = (decision.get('classification') or {}).get(rank)
-            if value:
-                outcomes[rank] = ('yours_or', value)
+        # A checklist's own hierarchy (its parent links) decides its classification, so COL fills none of it.
+        if id_field != 'taxonConceptID':
+            for rank in taxon_matching.CLASSIFICATION_RANKS:
+                value = (decision.get('classification') or {}).get(rank)
+                if value:
+                    outcomes[rank] = ('yours_or', value)
         formula = decision.get('taxonFormula') if qualifier is _PREVIEW else row_formula(record, decision, qualifier)
         if formula:
             field = 'taxonFormula' if allowed is not None and 'taxonFormula' in allowed else 'identificationQualifier'
             value = formula if field == 'taxonFormula' else (record.get('qualifier') or formula[2:])
             outcomes[field] = ('yours_or', value)
-    if allowed is not None and 'taxonID' in allowed:
+    if id_field:
         taxon_id = reviewed_taxon_id(record, decision, qualifier)
         if taxon_id:
-            outcomes['taxonID'] = ('yours_or', taxon_id)
+            outcomes[id_field] = ('yours_or', taxon_id)
     return {field: outcome for field, outcome in outcomes.items() if allowed is None or field in allowed}
 
 
@@ -1031,15 +1043,20 @@ def decision_preview(record, decision, allowed=None):
     if not decision:
         return []
     if allowed is None:
-        from api.dwc_dp_specs import get_table_spec
+        from api.taxonomy_resources import package_table_spec
         allowed = set()
         for table in record.get('preview_tables') or record.get('tables') or ('occurrence', 'identification'):
             try:
-                allowed.update(get_table_spec(table).fields)
+                allowed.update(package_table_spec(table).fields)
             except KeyError:
                 allowed = None
                 break
     items = preview_items(decision_fields(record, decision, allowed), record['label'])
+    if taxon_matching.review_id_field(allowed) == 'taxonConceptID':
+        for item in items:
+            if item['field'] == 'taxonConceptID':
+                item['note'] = 'only on rows the checklist treats as accepted names'
+
     if record.get('source_qualifiers'):
         for item in items:
             if item['field'] in {'taxonFormula', 'identificationQualifier'}:
@@ -1144,6 +1161,9 @@ def _entry(record, decisions, held=(), classification=None, release=None):
             'eligible': [option for option in GROUP_OPTIONS.get(classification['kind'], [])
                          if eligible(record, option, classification, decisions)],
             'row_default': row_default(record, classification),
+            # Where the original text stays, and whether "Don't publish a name" is offered.
+            'verbatim_column': record.get('verbatim_column') or 'verbatimIdentification',
+            'allows_empty': not requires_name(record),
             'stem': stem_usage(record) if qualifier_kind(record) == 'uncertain' else None,
             # What the decision writes; a held decision is applied as "keep".
             'preview': decision_preview(record, {'decision': 'keep'} if record_key(record) in held else decision),
@@ -1532,6 +1552,8 @@ def state_section(state, offset=0, limit=PAGE_SIZE, view='all', group=None, q=''
         limit = PAGE_SIZE
     return {'status': state.get('status', 'none'), 'error': state.get('error', ''), 'runs': state.get('runs', 0),
             'plan_id': state.get('plan_id'), 'checklist': (state.get('col_release') or {}).get('alias'), 'summary': summary,
+            'verbatim_column': next((record['verbatim_column'] for record in labels if record.get('verbatim_column')),
+                                    'verbatimIdentification'),
             # Name decisions kept from the previous check when the archive was inspected again.
             'carried': state.get('carried'),
             'page': {'offset': offset, 'limit': limit, 'total': len(shown), 'view': view, 'group': group},

@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import pandas as pd
 from django.utils import timezone
 
-from api import agent_tools, dna_projection, gbif_pause
+from api import agent_tools, dna_projection, gbif_pause, taxonomy_resources
 from api.dwc_specs import DarwinCoreCoreType, DarwinCoreExtensionType
 from api.publication_validation import _as_integer, _is_blank
 from api.taxon_projection import reviewed_col_ids
@@ -275,7 +275,7 @@ def _dwc_dp_tables(dataset):
     tables = {}
     for table in dataset.table_set.all():
         name = agent_tools.normalize_resource_name(table.title)
-        if name in agent_tools.DWC_DP_TABLE_NAMES:
+        if name in taxonomy_resources.PACKAGE_TABLE_NAMES:
             tables[name] = table.df
     return tables
 
@@ -522,24 +522,37 @@ def start_refinement_report(agent):
     dataset = agent.dataset
     record = {'agent_id': agent.id, 'created_at': timezone.now().isoformat()}
     core = provisional_core(dataset)
+    core_type = DarwinCoreCoreType.OCCURRENCE
     if core is None:
-        return _deliver(dataset, record, (
-            'Skipped: the package has no occurrence or material records to validate as a DwC-A.'
-        ))
-    if {'occurrence', 'material'} <= _record_resources(dataset):
+        if taxonomy_resources.NAME_USAGE not in _record_resources(dataset):
+            return _deliver(dataset, record, (
+                'Skipped: the package has no occurrence, material or taxonomy name-usage records to '
+                'validate as a DwC-A.'
+            ))
+        core_type = DarwinCoreCoreType.TAXON
+        record['note'] = (
+            'The provisional archive is the Taxon core and extensions built from the taxonomy resources, '
+            'as UploadDwCA builds them; GBIF sample record IDs are its taxonID values.'
+        )
+    elif {'occurrence', 'material'} <= _record_resources(dataset):
         record['note'] = (
             'Only occurrence rows (with their event and accepted identification) were validated; '
             'material records were not validated separately.'
         )
     try:
-        dna = provisional_dna(dataset, core)
+        if core_type == DarwinCoreCoreType.TAXON:
+            archive = taxonomy_resources.taxon_archive(_dwc_dp_tables(dataset))
+            core, extensions = archive.core, archive.extensions
+        else:
+            dna = provisional_dna(dataset, core)
+            extensions = [] if dna is None else [
+                (dna, DarwinCoreExtensionType.DNA_DERIVED_DATA, dna_projection.CORE_ID_COLUMN)]
         record['url'] = upload_dwca(
             core,
             dataset.title or 'Provisional validation',
             dataset.description or 'Provisional archive for GBIF validation only.',
-            DarwinCoreCoreType.OCCURRENCE,
-            extensions=[] if dna is None else [
-                (dna, DarwinCoreExtensionType.DNA_DERIVED_DATA, dna_projection.CORE_ID_COLUMN)],
+            core_type,
+            extensions=extensions,
             user=dataset.user,
             eml_extra={
                 key: value for key, value in (dataset.eml or {}).items() if key in PROVISIONAL_EML_KEYS

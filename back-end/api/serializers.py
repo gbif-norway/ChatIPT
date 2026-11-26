@@ -34,9 +34,9 @@ class TableSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     def get_is_dwc_dp(self, obj):
-        from api.dwc_dp_specs import RESERVED_TABLE_NAMES
+        from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
-        return obj.title in RESERVED_TABLE_NAMES
+        return obj.title in PACKAGE_TABLE_NAMES
 
 
 class TaxonNameMatchSerializer(serializers.ModelSerializer):
@@ -503,18 +503,18 @@ class DatasetListSerializer(serializers.ModelSerializer):
     def get_record_count(self, obj):
         counts = self.get_counts(obj)
         resources = counts['resources']
-        for resource_name in ('occurrence', 'event', 'material', 'taxon'):
+        for resource_name in ('occurrence', 'event', 'material', 'taxonomy-name-usage'):
             if resource_name in resources:
                 return resources[resource_name]
         return counts['source_rows']
 
     def get_counts(self, obj):
-        from api.dwc_dp_specs import RESERVED_TABLE_NAMES
+        from api.taxonomy_resources import PACKAGE_TABLE_NAMES
 
         resources = {}
         source_rows = 0
         for table in obj.table_set.only('title', 'row_count'):
-            if table.title in RESERVED_TABLE_NAMES:
+            if table.title in PACKAGE_TABLE_NAMES:
                 resources[table.title] = resources.get(table.title, 0) + table.row_count
             else:
                 source_rows += table.row_count

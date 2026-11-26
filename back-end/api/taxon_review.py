@@ -10,6 +10,7 @@ def record(row):
         **supplied,
         'key': str(getattr(row, 'id', row.verbatim_label)), 'label': row.verbatim_label, 'rows': row.record_count,
         'tables': {getattr(row, 'source_table', 'occurrence'): row.record_count},
+        'verbatim_column': getattr(row, 'verbatim_column', '') or 'verbatimIdentification',
         'qualifier': row.identification_qualifier or None,
         'source_authorships': supplied.get('source_authorships', supplied.get('authorships', [])),
         'authorships_truncated': supplied.get('authorships_truncated', supplied.get('truncated', False)),

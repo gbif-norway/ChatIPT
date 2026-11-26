@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import {
-  CORRECTION_BUTTON, CORRECTION_TITLE, EMPTY_LABEL, EMPTY_TITLE, KEEP_LABEL, KEEP_TITLE, SEARCH_LABEL, formatName,
+  CORRECTION_BUTTON, CORRECTION_TITLE, EMPTY_LABEL, KEEP_LABEL, KEEP_TITLE, SEARCH_LABEL, correctionHelp, emptyTitle,
+  formatName,
 } from '../utils/nameReview.mjs'
 import NameCorrectionForm from './NameCorrectionForm'
 import TaxonSearch from './TaxonSearch'
@@ -18,7 +19,7 @@ export default function NameChoices({ label, choices, busy, onDecide }) {
   const [error, setError] = useState('')
   const confirmRef = useRef(null)
   useEffect(() => { if (confirming) confirmRef.current?.focus() }, [confirming])
-  const { main, stem, sameName = [], others = [], corrects } = choices || {}
+  const { main, stem, sameName = [], others = [], corrects, verbatimColumn, allowsEmpty = true } = choices || {}
 
   // A saved decision ends any confirmation or form left open for an earlier choice.
   const submit = async (payload) => {
@@ -51,12 +52,12 @@ export default function NameChoices({ label, choices, busy, onDecide }) {
           onClick={() => submit({ decision: 'keep' })}>{KEEP_LABEL}</button>
         <button type="button" className={`btn btn-sm btn-outline-secondary${mode === 'correct' ? ' active' : ''}`} disabled={busy}
           title={CORRECTION_TITLE} aria-pressed={mode === 'correct'} onClick={() => toggle('correct')}>{CORRECTION_BUTTON}</button>
-        <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy} title={EMPTY_TITLE}
-          onClick={() => submit({ decision: 'empty' })}>{EMPTY_LABEL}</button>
+        {allowsEmpty && <button type="button" className="btn btn-sm btn-outline-secondary" disabled={busy}
+          title={emptyTitle(verbatimColumn)} onClick={() => submit({ decision: 'empty' })}>{EMPTY_LABEL}</button>}
       </div>
       {mode === 'correct' && (
         <div className="mt-2">
-          <NameCorrectionForm label={label} disabled={busy} onCancel={() => setMode(null)}
+          <NameCorrectionForm label={label} disabled={busy} help={correctionHelp(verbatimColumn)} onCancel={() => setMode(null)}
             onSave={async (name) => { if (await submit({ decision: 'corrected', scientificName: name })) setMode(null) }} />
         </div>
       )}

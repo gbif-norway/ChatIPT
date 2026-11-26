@@ -124,6 +124,17 @@ Flex timeout is 900 seconds; a crashed worker's turn is recoverable after the
 to disable them. One worker also reconciles recently active workflows left
 without a queued job by the earlier browser-driven implementation.
 
+## Checklists in the chat workflow
+
+DwC-DP 1.0 has no table for taxa or name usages. When a source states taxa
+themselves (a checklist, synonymy, vernacular names, distributions), the chat
+workflow models them in ChatIPT `taxonomy-*` resources beside any DwC-DP tables.
+Their fields are the Darwin Core Taxon and GBIF Taxon extension terms. A package
+holding only these resources is exported as a taxonomy data package (generic Data
+Package profile), and `UploadDwCA` projects it to a Taxon-core DwC-A. Name review
+covers `taxonomy-name-usage`, keeping the checklist's synonymy and putting reviewed
+COL links in `taxonConceptID`. See [taxonomy resources](docs/taxonomy-resources.md).
+
 ## DwC-DP schema snapshot
 
 ChatIPT vendors the complete DwC-DP profile and table schemas under
