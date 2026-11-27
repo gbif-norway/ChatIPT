@@ -629,31 +629,8 @@ class EmlGenerationTests(SimpleTestCase):
         self.assertNotEqual(first.split('/v')[0], other.split('/v')[0])
         uuid.UUID(unbound.split('/v')[0])
 
-    def test_make_eml_exports_scientific_names_from_descriptive_taxonomic_scope(self):
-        cases = {
-            (
-                'Mosquitoes (Diptera: Culicidae), including Aedes, Anopheles, Coquillettidia, '
-                'Culex, and Culiseta; identifications range from genus to species. '
-                'All recorded individuals are adult females.'
-            ): ['Diptera', 'Culicidae', 'Aedes', 'Anopheles', 'Coquillettidia', 'Culex', 'Culiseta'],
-            'Mites (Acari), including oribatid and mesostigmatid taxa.': ['Acari'],
-            'Mosquitoes, including Culex pipiens (Linnaeus, 1758) and Aedes spp.': [
-                'Culex pipiens', 'Aedes',
-            ],
-            'Scientific names: Aedes vexans, Culex pipiens': ['Aedes vexans', 'Culex pipiens'],
-        }
-        for scope, expected in cases.items():
-            with self.subTest(scope=scope):
-                root = ET.fromstring(make_eml('Taxa', 'Description', eml_extra={'taxonomic_scope': scope}))
-                coverage = root.find('dataset/coverage/taxonomicCoverage')
-                self.assertEqual(coverage.findtext('generalTaxonomicCoverage'), scope)
-                self.assertEqual(
-                    [node.text for node in coverage.findall('taxonomicClassification/taxonRankValue')],
-                    expected,
-                )
-
-    def test_make_eml_keeps_taxonomic_scope_without_scientific_names_as_additional_info(self):
-        scope = 'Terrestrial vascular plants of Norway.'
+    def test_make_eml_keeps_taxonomic_scope_without_taxa_as_additional_info(self):
+        scope = 'Vaccinium myrtillus; Vaccinium vitis-idaea'
         root = ET.fromstring(make_eml('Taxa', 'Description', eml_extra={'taxonomic_scope': scope}))
 
         self.assertIsNone(root.find('dataset/coverage/taxonomicCoverage'))
@@ -1010,115 +987,6 @@ class EmlGenerationTests(SimpleTestCase):
         creator_index = child_tags.index('creator')
         metadata_provider_index = child_tags.index('metadataProvider')
         self.assertLess(creator_index, metadata_provider_index)
-
-    def test_make_eml_builds_taxonomic_classification_from_scope(self):
-        class DummyUser:
-            first_name = 'Alice'
-            last_name = 'Smith'
-            orcid_id = '0000-0001-2345-6789'
-            email = 'alice@example.org'
-
-        xml_text = make_eml(
-            title='Taxonomy',
-            description='Abstract text',
-            user=DummyUser(),
-            eml_extra={
-                'taxonomic_scope': 'Plantae, Solanaceae',
-            },
-        )
-        root = ET.fromstring(xml_text.encode('utf-8'))
-        dataset = root.find('dataset')
-        self.assertIsNotNone(dataset)
-
-        self.assertEqual(
-            dataset.find('coverage/taxonomicCoverage/generalTaxonomicCoverage').text,
-            'Plantae, Solanaceae',
-        )
-        first_classification = dataset.find('coverage/taxonomicCoverage/taxonomicClassification')
-        self.assertIsNotNone(first_classification)
-        self.assertEqual(first_classification.find('taxonRankName').text, 'kingdom')
-        self.assertEqual(first_classification.find('taxonRankValue').text, 'Plantae')
-
-        self.assertIsNone(first_classification.find('taxonomicClassification'))
-        classifications = dataset.findall('coverage/taxonomicCoverage/taxonomicClassification')
-        self.assertEqual(len(classifications), 2)
-        self.assertEqual(classifications[1].find('taxonRankName').text, 'family')
-        self.assertEqual(classifications[1].find('taxonRankValue').text, 'Solanaceae')
-
-    def test_make_eml_uses_structured_taxonomic_keywords(self):
-        class DummyUser:
-            first_name = 'Alice'
-            last_name = 'Smith'
-            orcid_id = '0000-0001-2345-6789'
-            email = 'alice@example.org'
-
-        xml_text = make_eml(
-            title='Structured taxonomy',
-            description='Abstract text',
-            user=DummyUser(),
-            eml_extra={
-                'taxonomic_scope': 'Plants and fungi in source data.',
-                'taxonomic_keywords': [
-                    {'rank': 'kingdom', 'scientificName': 'Plantae'},
-                    {'rank': 'family', 'scientificName': 'Solanaceae', 'commonName': 'nightshades'},
-                ],
-            },
-        )
-        root = ET.fromstring(xml_text.encode('utf-8'))
-        dataset = root.find('dataset')
-        self.assertIsNotNone(dataset)
-
-        classifications = dataset.findall('coverage/taxonomicCoverage/taxonomicClassification')
-        self.assertEqual(len(classifications), 2)
-        self.assertEqual(classifications[0].find('taxonRankValue').text, 'Plantae')
-        self.assertEqual(classifications[1].find('commonName').text, 'nightshades')
-
-    def test_make_eml_omits_missing_taxonomic_keyword_strings(self):
-        xml_text = make_eml(
-            title='Structured taxonomy',
-            description='Abstract text',
-            eml_extra={
-                'taxonomic_keywords': [
-                    {'rank': 'phylum', 'scientificName': 'nan'},
-                    {'rank': 'class', 'scientificName': 'NaT'},
-                    {'rank': 'order', 'scientificName': '<NA>'},
-                    {'rank': 'family', 'scientificName': 'Felidae'},
-                ],
-            },
-        )
-        root = ET.fromstring(xml_text.encode('utf-8'))
-        classifications = root.findall(
-            'dataset/coverage/taxonomicCoverage/taxonomicClassification'
-        )
-
-        self.assertEqual(len(classifications), 1)
-        self.assertEqual(classifications[0].find('taxonRankValue').text, 'Felidae')
-
-    def test_make_eml_does_not_turn_taxonomic_prose_into_classifications(self):
-        class DummyUser:
-            first_name = 'Alice'
-            last_name = 'Smith'
-            orcid_id = '0000-0001-2345-6789'
-            email = 'alice@example.org'
-
-        xml_text = make_eml(
-            title='Taxonomic prose',
-            description='Abstract text',
-            user=DummyUser(),
-            eml_extra={
-                'taxonomic_scope': (
-                    'Plantae, Fabaceae. The dataset contains specimen-linked occurrence records '
-                    'for multiple genera, with emphasis on Errazurizia and related taxa.'
-                ),
-            },
-        )
-        root = ET.fromstring(xml_text.encode('utf-8'))
-        dataset = root.find('dataset')
-        self.assertIsNotNone(dataset)
-
-        classifications = dataset.findall('coverage/taxonomicCoverage/taxonomicClassification')
-        self.assertEqual(len(classifications), 1)
-        self.assertEqual(classifications[0].find('taxonRankValue').text, 'Plantae')
 
     def test_make_eml_orders_agent_email_before_user_id(self):
         class DummyUser:
@@ -1869,43 +1737,6 @@ class SetEMLTemporalInferenceTests(SimpleTestCase):
         self.assertIn("Felidae", inferred)
         self.assertIn("Canidae", inferred)
 
-    def test_infer_taxonomic_keywords_from_taxonomic_columns(self):
-        class DummyTable:
-            def __init__(self, df):
-                self.df = df
-
-        class DummyTableSet:
-            def __init__(self, tables):
-                self._tables = tables
-
-            def all(self):
-                return self._tables
-
-        class DummyDataset:
-            def __init__(self, tables):
-                self.table_set = DummyTableSet(tables)
-
-        dataset = DummyDataset(
-            [
-                DummyTable(
-                    pd.DataFrame(
-                        {
-                            "kingdom": ["Animalia", "Animalia", pd.NA, float("nan")],
-                            "family": ["Felidae", "Canidae", "nan", "<NA>"],
-                        }
-                    )
-                )
-            ]
-        )
-
-        inferred = SetEML._infer_taxonomic_keywords_from_dataset(dataset)
-
-        self.assertIn({"rank": "kingdom", "scientificName": "Animalia"}, inferred)
-        self.assertIn({"rank": "family", "scientificName": "Felidae"}, inferred)
-        self.assertIn({"rank": "family", "scientificName": "Canidae"}, inferred)
-        self.assertNotIn({"rank": "family", "scientificName": "nan"}, inferred)
-        self.assertNotIn({"rank": "family", "scientificName": "<NA>"}, inferred)
-
     def test_infer_methodology_from_sampling_protocol(self):
         class DummyTable:
             def __init__(self, df):
@@ -2225,6 +2056,45 @@ class SetEMLProjectTitleTests(TestCase):
         SetEML(agent_id=self.agent.id, geographic_scope="Petersberg, Germany").run()
         self.dataset.refresh_from_db()
         self.assertEqual(self.dataset.eml["geographic_scope"], "Petersberg, Germany")
+
+    def test_listed_taxa_are_exported_kept_and_cleared(self):
+        # Dataset 659: the scope names both species, but only in prose.
+        scope = (
+            "Vaccinium myrtillus (bilberry) and Vaccinium vitis-idaea (lingonberry). Four additional "
+            "tree species occur only in the species lookup, not in the berry observations."
+        )
+        result = SetEML(
+            agent_id=self.agent.id,
+            taxonomic_scope=scope,
+            taxa=[
+                {"scientific_name": "Vaccinium myrtillus", "rank": "species", "common_name": "bilberry"},
+                {"scientific_name": " Vaccinium vitis-idaea ", "rank": "species"},
+            ],
+        ).run()
+        self.dataset.refresh_from_db()
+
+        self.assertEqual(result, "EML has been successfully set.")
+        coverage = ET.fromstring(
+            make_eml("Berries", "Description", eml_extra=self.dataset.eml)
+        ).find("dataset/coverage/taxonomicCoverage")
+        self.assertEqual(coverage.findtext("generalTaxonomicCoverage"), scope)
+        self.assertEqual(
+            [(node.findtext("taxonRankName"), node.findtext("taxonRankValue"), node.findtext("commonName"))
+             for node in coverage.findall("taxonomicClassification")],
+            [("species", "Vaccinium myrtillus", "bilberry"), ("species", "Vaccinium vitis-idaea", None)],
+        )
+
+        SetEML(agent_id=self.agent.id, taxonomic_scope=None).run()
+        self.dataset.refresh_from_db()
+        self.assertEqual(len(self.dataset.eml["taxa"]), 2)
+
+        result = SetEML(agent_id=self.agent.id, taxa=[]).run()
+        self.dataset.refresh_from_db()
+        self.assertNotIn("taxa", self.dataset.eml)
+        self.assertIn(
+            "No taxa are listed, so taxonomic scope will be exported as text in EML additionalInfo",
+            result,
+        )
 
     def test_orcid_login_email_is_not_saved_for_default_or_explicit_creators(self):
         profile_user = CustomUser.objects.create_user(

@@ -2,7 +2,7 @@ import sys
 from io import StringIO
 import calendar
 import hashlib
-from pydantic import Field, PositiveInt, BaseModel, EmailStr, PrivateAttr
+from pydantic import ConfigDict, Field, PositiveInt, BaseModel, EmailStr, PrivateAttr
 import re
 from functools import lru_cache
 from html import unescape
@@ -20,7 +20,6 @@ from api.helpers.publish import (
     inspect_dwca_archive,
     is_synthetic_orcid_email,
     normalize_temporal_scope,
-    taxonomic_keywords_for_eml,
     upload_dwca,
     register_dataset_and_endpoint,
 )
@@ -226,6 +225,15 @@ class EMLUser(BaseModel):
 
 class EMLContact(EMLUser):
     """A source contact or metadata provider."""
+
+
+class EMLTaxon(BaseModel):
+    """A taxon the dataset covers, exported as an EML taxonomicClassification."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    scientific_name: str = Field(..., min_length=1, description="Scientific name without authorship.")
+    rank: Optional[str] = Field(None, description="Taxon rank, e.g. species, genus, family or order.")
+    common_name: Optional[str] = None
 
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
@@ -1563,9 +1571,16 @@ class SetEML(OpenAIBaseModel):
     taxonomic_scope: Optional[str] = Field(
         None,
         description=(
-            "Optional taxonomic coverage naming scientific taxa, e.g. 'Mites (Acari)'. "
-            "Scope that names none is exported as text in EML additionalInfo. Pass an "
-            "empty string to clear it."
+            "Optional description of the taxonomic coverage, e.g. 'Mites (Acari)'. "
+            "Pass an empty string to clear it."
+        ),
+    )
+    taxa: Optional[List[EMLTaxon]] = Field(
+        None,
+        description=(
+            "Optional scientific taxa the dataset covers, exported as EML taxonomic "
+            "classifications with taxonomic_scope as their description. Pass an empty "
+            "list to clear them."
         ),
     )
     methodology: Optional[str] = Field(
@@ -1967,38 +1982,6 @@ class SetEML(OpenAIBaseModel):
         return None
 
     @classmethod
-    def _infer_taxonomic_keywords_from_dataset(cls, dataset) -> List[Dict[str, str]]:
-        # Match IPT's structured taxon keyword approach: classifications come
-        # from mapped rank columns, while taxonomic_scope remains descriptive.
-        rank_columns = ["kingdom", "phylum", "class", "order", "family", "genus"]
-        keywords: List[Dict[str, str]] = []
-        seen = set()
-
-        for table in dataset.table_set.all():
-            df = table.df
-            if not isinstance(df, pd.DataFrame) or df.empty:
-                continue
-            normalized_cols = {str(col).strip().lower(): col for col in df.columns}
-
-            for rank in rank_columns:
-                col = normalized_cols.get(rank)
-                if col is None:
-                    continue
-                for value in df[col].tolist():
-                    text = cls._clean_text_value(value)
-                    if text is None:
-                        continue
-                    key = (rank, text.lower())
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    keywords.append({"rank": rank, "scientificName": text})
-                    if len(keywords) >= 250:
-                        return keywords
-
-        return keywords
-
-    @classmethod
     def _infer_methodology_from_dataset(cls, dataset) -> Optional[str]:
         methods: List[str] = []
         methods_seen = set()
@@ -2180,9 +2163,10 @@ class SetEML(OpenAIBaseModel):
                 )
                 if taxonomic_scope_to_set is not None:
                     eml["taxonomic_scope"] = taxonomic_scope_to_set
-            inferred_taxonomic_keywords = self._infer_taxonomic_keywords_from_dataset(dataset)
-            if inferred_taxonomic_keywords:
-                eml["taxonomic_keywords"] = inferred_taxonomic_keywords
+            if self.taxa:
+                eml["taxa"] = [taxon.model_dump() for taxon in self.taxa]
+            elif self.taxa is not None:
+                eml.pop("taxa", None)
 
             if self._scope_cleared("methodology", eml):
                 eml["methodology"] = ""
@@ -2304,10 +2288,10 @@ class SetEML(OpenAIBaseModel):
                 )
 
             taxonomic_export_note = None
-            if eml.get("taxonomic_scope") and not taxonomic_keywords_for_eml(eml):
+            if eml.get("taxonomic_scope") and not eml.get("taxa"):
                 taxonomic_export_note = (
-                    "Taxonomic scope names no scientific taxon, so it will be exported as "
-                    "text in EML additionalInfo rather than taxonomicCoverage."
+                    "No taxa are listed, so taxonomic scope will be exported as text in "
+                    "EML additionalInfo rather than taxonomicCoverage."
                 )
             geographic_export_note = None
             if eml.get("geographic_scope") and not eml.get("geographic_bounds"):

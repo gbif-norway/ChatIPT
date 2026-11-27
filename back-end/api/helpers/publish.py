@@ -432,157 +432,6 @@ def normalize_temporal_scope(raw_value: str) -> tuple[str, str] | tuple[str, str
     return None
 
 
-def _infer_taxon_rank(name: str, index: int, total: int) -> str:
-    lower = name.lower()
-    if lower in {'animalia', 'plantae', 'fungi', 'bacteria', 'archaea', 'protista', 'chromista'}:
-        return 'kingdom'
-    if lower.endswith('aceae') or lower.endswith('idae'):
-        return 'family'
-    if lower.endswith('ales'):
-        return 'order'
-    if lower.endswith('mycota') or lower.endswith('phyta'):
-        return 'phylum'
-    if lower.endswith('opsida') or lower.endswith('phyceae'):
-        return 'class'
-    if total == 1:
-        return 'taxon'
-    return 'higherTaxon' if index == 0 else 'taxon'
-
-
-def _normalize_taxonomic_keywords(raw_keywords) -> list[dict[str, str]]:
-    if not isinstance(raw_keywords, list):
-        return []
-
-    normalized = []
-    seen = set()
-    for keyword in raw_keywords:
-        if not isinstance(keyword, dict):
-            continue
-        scientific_name = clean_text(
-            keyword.get('scientificName')
-            or keyword.get('scientific_name')
-            or keyword.get('taxonRankValue')
-            or keyword.get('name')
-        )
-        if not scientific_name:
-            continue
-        rank = clean_text(keyword.get('rank') or keyword.get('taxonRankName'))
-        common_name = clean_text(keyword.get('commonName') or keyword.get('common_name'))
-        key = ((rank or '').lower(), scientific_name.lower(), (common_name or '').lower())
-        if key in seen:
-            continue
-        seen.add(key)
-        normalized.append({
-            'rank': rank or 'taxon',
-            'scientificName': scientific_name,
-            'commonName': common_name,
-        })
-    return normalized
-
-
-def _fallback_taxonomic_keywords_from_scope(scope: str | None) -> list[dict[str, str]]:
-    """Conservative fallback for simple scopes like "Plantae, Fabaceae".
-
-    IPT writes taxonomicClassification from structured taxon keywords, not
-    from prose descriptions. Stop before sentence-like tokens to avoid
-    turning general text into bogus classifications.
-    """
-    if not scope:
-        return []
-
-    tokens = []
-    for raw_token in str(scope).split(','):
-        token = raw_token.strip()
-        if not token:
-            continue
-        if any(char in token for char in '.;:()'):
-            break
-        if len(token.split()) > 3 or len(token) > 80:
-            break
-        tokens.append(token)
-        if len(tokens) >= 12:
-            break
-
-    return [
-        {
-            'rank': _infer_taxon_rank(token, index, len(tokens)),
-            'scientificName': token,
-            'commonName': None,
-        }
-        for index, token in enumerate(tokens)
-    ]
-
-
-# A genus-like capitalised word, optionally followed by lowercase epithets.
-_SCIENTIFIC_NAME_RE = re.compile(r"[A-Z][a-z]+(?: [a-z][a-z-]+){0,2}")
-_NON_EPITHET_WORDS = frozenset({
-    'sp', 'spp', 'species', 'taxa', 'taxon', 'genus', 'genera', 'group', 'complex',
-    'lato', 'stricto', 'of', 'in', 'from', 'with',
-})
-# Parentheticals like "(Diptera: Culicidae)" and lists after "including" or a
-# label such as "Genera:" are where descriptive scopes name their taxa. Lists
-# are read with parentheticals removed, so "Culex pipiens (Linnaeus, 1758) and
-# Aedes" stays one list.
-_PARENTHETICAL_RE = re.compile(r"\(([^()]*)\)")
-_TAXON_LIST_RE = re.compile(
-    r"(?:\b(?:including|includes|include|such as|e\.g\.)|:)\s*([^.;]*)",
-    flags=re.IGNORECASE,
-)
-
-
-def _taxon_keywords_from_prose(scope: str | None) -> list[dict[str, str]]:
-    """Scientific names named in a descriptive scope such as
-    "Mosquitoes (Diptera: Culicidae), including Aedes and Culex".
-
-    Only whole list items shaped like scientific names are taken, so common
-    names ("Mosquitoes") and prose ("oribatid taxa") are never classified.
-    """
-    if not scope:
-        return []
-
-    names = []
-    seen = set()
-    scope = str(scope)
-    parentheticals = [
-        text for text in _PARENTHETICAL_RE.findall(scope)
-        if not re.search(r"\d{4}", text)  # an authorship such as "(Linnaeus, 1758)"
-    ]
-    lists = _TAXON_LIST_RE.findall(_PARENTHETICAL_RE.sub(" ", scope))
-    for text in parentheticals + lists:
-        items = re.split(r"[,:;/]|\s+(?:and|or|&)\s+", text)
-        for item in items:
-            name = re.sub(r"^(?:and|or)\s+", "", item.strip(), flags=re.IGNORECASE)
-            if not _SCIENTIFIC_NAME_RE.fullmatch(name):
-                continue
-            genus, *epithets = name.split()
-            if any(word in _NON_EPITHET_WORDS for word in epithets):
-                name = genus  # "Aedes spp", "Culex taxa"
-            if name.casefold() not in seen and len(names) < 25:
-                seen.add(name.casefold())
-                names.append(name)
-
-    return [
-        {
-            'rank': 'species' if ' ' in name else _infer_taxon_rank(name, index, len(names)),
-            'scientificName': name,
-            'commonName': None,
-        }
-        for index, name in enumerate(names)
-    ]
-
-
-def taxonomic_keywords_for_eml(eml_extra: dict | None) -> list[dict[str, str]]:
-    """Classifications exported as EML taxonomicCoverage for `dataset.eml`."""
-    eml_extra = eml_extra or {}
-    keywords = _normalize_taxonomic_keywords(eml_extra.get('taxonomic_keywords'))
-    if keywords:
-        return keywords
-    scope = clean_text(eml_extra.get('taxonomic_scope'))
-    # Names in parentheses or "including ..." lists beat the comma split, which
-    # would take a leading common name such as "Mosquitoes" as a taxon.
-    return _taxon_keywords_from_prose(scope) or _fallback_taxonomic_keywords_from_scope(scope)
-
-
 GEOGRAPHIC_SCOPE_NOTE_LABEL = 'Geographic coverage: '
 TAXONOMIC_SCOPE_NOTE_LABEL = 'Taxonomic coverage: '
 
@@ -626,7 +475,7 @@ def make_eml(title, description, user=None, eml_extra: dict | None = None, datas
         description: Dataset description (abstract)
         user: Primary user (creator/metadataProvider)
         eml_extra: Optional dict from `dataset.eml` with keys like
-                   geographic_scope, temporal_scope, taxonomic_scope, methodology, users, contacts,
+                   geographic_scope, temporal_scope, taxonomic_scope, taxa, methodology, users, contacts,
                    metadata_providers, project_title
         dataset_id: ChatIPT dataset id, used to derive the EML packageId
         provisional: Metadata for a validation-only archive. Only saved people and a
@@ -1071,24 +920,24 @@ def make_eml(title, description, user=None, eml_extra: dict | None = None, datas
             set_text(ET.SubElement(sdt, 'calendarDate'), single_date)
             has_coverage = True
 
-    # Taxonomic
+    # Taxonomic: the taxa SetEML saved, described by taxonomic_scope.
     taxonomic_scope = clean_text(eml_extra.get('taxonomic_scope'))
-    taxonomic_keywords = taxonomic_keywords_for_eml(eml_extra)
-    if taxonomic_scope and not taxonomic_keywords:
+    taxa = eml_extra.get('taxa') or []
+    if taxonomic_scope and not taxa:
         # taxonomicCoverage needs at least one taxonomicClassification.
         scope_notes.append(f"{TAXONOMIC_SCOPE_NOTE_LABEL}{taxonomic_scope}")
 
-    if taxonomic_keywords:
+    if taxa:
         tax = ET.SubElement(coverage, 'taxonomicCoverage')
         if taxonomic_scope:
             set_text(ET.SubElement(tax, 'generalTaxonomicCoverage'), taxonomic_scope)
-        for keyword in taxonomic_keywords:
+        for taxon in taxa:
             classification = ET.SubElement(tax, 'taxonomicClassification')
-            if keyword.get('rank'):
-                set_text(ET.SubElement(classification, 'taxonRankName'), keyword['rank'])
-            set_text(ET.SubElement(classification, 'taxonRankValue'), keyword['scientificName'])
-            if keyword.get('commonName'):
-                set_text(ET.SubElement(classification, 'commonName'), keyword['commonName'])
+            if taxon.get('rank'):
+                set_text(ET.SubElement(classification, 'taxonRankName'), taxon['rank'])
+            set_text(ET.SubElement(classification, 'taxonRankValue'), taxon['scientific_name'])
+            if taxon.get('common_name'):
+                set_text(ET.SubElement(classification, 'commonName'), taxon['common_name'])
         has_coverage = True
 
     if has_coverage:

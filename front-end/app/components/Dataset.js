@@ -31,6 +31,9 @@ import {
 const PACKAGE_MODEL_REFRESH_DELAY_MS = 1500;
 const PACKAGE_MODEL_BUSY_DELAY_MS = 8000;
 const URL_UPDATE_DELAY_MS = 250;
+// Datasets started before this rollout need their files processed again. Move it to the
+// rollout time of any change that stops older datasets from publishing correctly (EML taxa).
+const CURRENT_PROCESSING_SINCE = new Date('2026-11-27T14:00:00Z');
 
 const emptyCreator = () => ({ first_name: '', last_name: '', email: '', orcid: '' });
 
@@ -542,6 +545,8 @@ const Dataset = ({ onNewDataset, onBackToDashboard }) => {
   })();
 
   const title = currentDataset.title || fallbackFileName;
+  const needsReprocessing = Boolean(currentDataset.created_at)
+    && new Date(currentDataset.created_at) < CURRENT_PROCESSING_SINCE;
   const createdAtDisplay = currentDataset.created_at
     ? new Date(currentDataset.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
     : 'date unknown';
@@ -576,7 +581,7 @@ const Dataset = ({ onNewDataset, onBackToDashboard }) => {
   const emlUsers = emlPeople(eml.users);
   const emlContacts = emlPeople(eml.contacts);
   const emlMetadataProviders = emlPeople(eml.metadata_providers);
-  const taxonomicKeywords = Array.isArray(eml.taxonomic_keywords) ? eml.taxonomic_keywords : [];
+  const taxa = Array.isArray(eml.taxa) ? eml.taxa : [];
   const hasGeographicBounds = eml.geographic_bounds && typeof eml.geographic_bounds === 'object';
   const knownEmlKeys = new Set([
     'license',
@@ -596,7 +601,7 @@ const Dataset = ({ onNewDataset, onBackToDashboard }) => {
     'users',
     'contacts',
     'metadata_providers',
-    'taxonomic_keywords',
+    'taxa',
     'geographic_bounds',
   ]);
   const additionalEmlEntries = Object.entries(eml).filter(
@@ -811,6 +816,12 @@ const Dataset = ({ onNewDataset, onBackToDashboard }) => {
           </div>
           {currentDataset.description && (
             <p className="mb-3">{currentDataset.description}</p>
+          )}
+          {needsReprocessing && (
+            <div className="alert alert-warning mb-3" role="alert">
+              This dataset was started with an earlier version of ChatIPT and may not publish
+              correctly. Upload your files again to process them with the current version.
+            </div>
           )}
         </div>
       </div>
@@ -1291,22 +1302,24 @@ const Dataset = ({ onNewDataset, onBackToDashboard }) => {
                 </>
               )}
 
-              {taxonomicKeywords.length > 0 && (
+              {taxa.length > 0 && (
                 <>
-                  <h6 className="mb-2">Taxonomic Keywords</h6>
+                  <h6 className="mb-2">Taxa</h6>
                   <div className="table-responsive mb-3">
                     <table className="table table-sm">
                       <thead>
                         <tr>
                           <th scope="col">Rank</th>
                           <th scope="col">Scientific Name</th>
+                          <th scope="col">Common Name</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {taxonomicKeywords.map((item, index) => (
-                          <tr key={`${item.rank || 'rank'}-${item.scientificName || 'name'}-${index}`}>
-                            <td>{item.rank || 'Unknown'}</td>
-                            <td>{item.scientificName || 'Unknown'}</td>
+                        {taxa.map((taxon, index) => (
+                          <tr key={`${taxon.scientific_name}-${index}`}>
+                            <td>{taxon.rank}</td>
+                            <td>{taxon.scientific_name}</td>
+                            <td>{taxon.common_name}</td>
                           </tr>
                         ))}
                       </tbody>
